@@ -276,16 +276,27 @@ class ClickEdgeDetector:
         self._active = {"left": False, "right": False}
         self._armed = {"left": True, "right": True}
 
-    def update(self, left_distance: float, right_distance: float) -> Tuple[bool, bool]:
+    def update(
+        self,
+        left_distance: float,
+        right_distance: float,
+        palm_width: Optional[float] = None,
+    ) -> Tuple[bool, bool]:
         """Return ``(left_click, right_click)`` events for this frame only."""
+        activation_threshold = config.CLICK_THRESHOLD
+        release_threshold = config.CLICK_RELEASE_THRESHOLD
+        if palm_width is not None and math.isfinite(float(palm_width)) and palm_width > 0:
+            activation_threshold = palm_width * config.CLICK_PINCH_ACTIVATION_PALM_RATIO
+            release_threshold = palm_width * config.CLICK_PINCH_RELEASE_PALM_RATIO
+
         distances = {"left": left_distance, "right": right_distance}
         newly_pressed = {"left": False, "right": False}
 
         for button, distance in distances.items():
-            if distance > config.CLICK_RELEASE_THRESHOLD:
+            if distance > release_threshold:
                 self._active[button] = False
                 self._armed[button] = True
-            elif distance < config.CLICK_THRESHOLD:
+            elif distance < activation_threshold:
                 if not self._active[button]:
                     newly_pressed[button] = self._armed[button]
                     self._active[button] = True

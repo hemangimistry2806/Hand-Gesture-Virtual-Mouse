@@ -9,10 +9,15 @@ not use WebAuthn, passkeys, Node.js, Express, SQLite, HMAC leases, IPC, cloud
 services, face recognition, or a multi-user account service. The internal
 fixture and validation tools are development tools, not application screens.
 
-`Mouse.py` remains the original Public-mode program and is kept byte-for-byte
-unchanged. The launcher starts it as a separate Python process. Private mode
-uses the Python camera, tracker, gesture calculations, and mouse executor so a
-hand-selection gate can suspend every mouse action when matching is uncertain.
+Public mode launches `Mouse.py` as a separate Python process and retains its
+original gesture and mapping behavior. A targeted cursor filter and removal of
+PyAutoGUI's 100 ms per-call delay were approved to address observed jitter and
+lag: a three-sample median on mapped cursor targets, a 5-pixel deadband, and
+1/3 easing. Both modes now set PyAutoGUI's extra call pause to zero. Pinch
+clicks are edge-triggered and use provisional thresholds relative to palm
+width. Private mode uses the Python camera, tracker, gesture calculations, and
+mouse executor so a hand-selection gate can suspend actions when matching is
+uncertain.
 
 ## User flows
 

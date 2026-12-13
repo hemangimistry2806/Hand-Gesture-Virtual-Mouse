@@ -2,7 +2,9 @@
 
 SecureSight is a locally run, webcam-based virtual mouse with two modes:
 
-- **Public** launches the original `Mouse.py` unchanged.
+- **Public** launches `Mouse.py` with the original cursor mapping, a
+  three-sample cursor median, 1/3 easing, a 5-pixel deadband, orientation-aware
+  fist detection, and non-repeating, palm-scaled pinch clicks.
 - **Private** enrolls a hand using the webcam and stores a local, feature-only
   profile. The current build can enroll and evaluate profiles, but Private
   mouse control is deliberately disabled until real-user matching results are
@@ -22,10 +24,13 @@ python -m controller.main
 ```
 
 Choose `1` for Public, `2` for Private, or `q` to quit. Public starts the
-repository's unchanged `Mouse.py` as a subprocess. Private opens a camera
+repository's `Mouse.py` as a subprocess. Private opens a camera
 preview and begins enrollment if no profile exists. During enrollment, place
-one open hand in the guide and slowly rotate it and vary its distance. At least
-30 valid frames are collected. The profile is stored at
+one open hand in the guide and slowly rotate it and vary its distance. The
+preview explicitly indicates that the cursor is inactive during enrollment.
+In Public mode, move the hand position around the on-screen guide to move the
+cursor; rotating in place is not itself a cursor movement gesture.
+At least 30 valid frames are collected. The profile is stored at
 `.securesight/hand_profile.json`; no camera images are stored. In Private mode,
 `e` re-enrolls, `d` deletes the saved profile, and `q` or Esc exits.
 

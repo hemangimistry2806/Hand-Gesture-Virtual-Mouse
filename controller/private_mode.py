@@ -6,7 +6,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 from . import config
 from .camera import Camera, CameraFailure
-from .gesture_engine import FistHoldTimer, LandmarkError, SmoothingState, validate_landmarks
+from .gesture_engine import FistHoldTimer, LandmarkError, validate_landmarks
 from .hand_identity import (
     create_profile_from_features,
     extract_features,
@@ -145,12 +145,21 @@ def _draw_enrollment_guide(cv2_module: Any, frame: Any) -> None:
     cv2_module.rectangle(frame, (190, 70), (450, 420), (0, 255, 255), 2)
     cv2_module.putText(
         frame,
-        "Place open hand in box; slowly rotate and vary distance",
-        (165, 45),
+        "ENROLLMENT ONLY - cursor is not active yet",
+        (12, 45),
         cv2_module.FONT_HERSHEY_SIMPLEX,
         0.55,
         (0, 255, 255),
         2,
+    )
+    cv2_module.putText(
+        frame,
+        "Open hand in box; slowly rotate and change distance",
+        (12, 68),
+        cv2_module.FONT_HERSHEY_SIMPLEX,
+        0.5,
+        (0, 255, 255),
+        1,
     )
 
 
@@ -213,7 +222,7 @@ def run_private_session() -> int:
                 gate.reset()
                 was_controlled = False
                 if control is not None:
-                    control.smoothing = SmoothingState()
+                    control.reset_smoothing()
                 if gap_now - frame_gap_started_at >= config.PRIVATE_FRAME_GAP_LOCK_SECONDS:
                     locked = True
                 key = cv2.waitKey(1) & 0xFF
@@ -239,7 +248,7 @@ def run_private_session() -> int:
                     gate.reset()
                     was_controlled = False
                     if control is not None:
-                        control.smoothing = SmoothingState()
+                        control.reset_smoothing()
                 frame_gap_started_at = None
             if previous_frame_at is not None:
                 frame_age = now - previous_frame_at
@@ -249,7 +258,7 @@ def run_private_session() -> int:
                     gate.reset()
                     was_controlled = False
                     if control is not None:
-                        control.smoothing = SmoothingState()
+                        control.reset_smoothing()
             frame_elapsed = 0.0 if previous_frame_at is None else now - previous_frame_at
             fps = 1.0 / frame_elapsed if frame_elapsed > 0 else 0.0
 
@@ -261,7 +270,7 @@ def run_private_session() -> int:
                 _draw_enrollment_guide(cv2, preview)
                 cv2.putText(
                     preview,
-                    "Enrollment: {} / {} stable samples | Q cancel".format(
+                    "Enrollment: {} / {} samples | Q cancel".format(
                         len(collected), config.MIN_ENROLLMENT_SAMPLES
                     ),
                     (12, 455),
@@ -303,7 +312,7 @@ def run_private_session() -> int:
                         locked = True
                     if control is not None:
                         if was_controlled and not allowed:
-                            control.smoothing = SmoothingState()
+                            control.reset_smoothing()
                         _, fist_exit = control.process_hand(
                             preview,
                             selected.landmarks if selected is not None else None,
@@ -362,7 +371,7 @@ def run_private_session() -> int:
                 was_controlled = False
                 gate.reset()
                 if control is not None:
-                    control.smoothing = SmoothingState()
+                    control.reset_smoothing()
                     control.click_edges.reset()
                     control.fist_timer = FistHoldTimer()
             elif key == ord("d") and profile is not None:
@@ -374,7 +383,7 @@ def run_private_session() -> int:
                 enrolled_side = None
                 gate.reset()
                 if control is not None:
-                    control.smoothing = SmoothingState()
+                    control.reset_smoothing()
                     control.click_edges.reset()
                     control.fist_timer = FistHoldTimer()
             elif key == ord("x") and control is not None:

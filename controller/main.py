@@ -11,7 +11,6 @@ from .gesture_engine import (
     ClickEdgeDetector,
     FistHoldTimer,
     LandmarkError,
-    SmoothingState,
     control_point,
     finger_fold_states,
     is_fist,
@@ -19,6 +18,7 @@ from .gesture_engine import (
     thumb_is_folded,
     validate_landmarks,
 )
+from .cursor_smoothing import CursorSmoother
 
 FIST_EXIT_SECONDS = 2.0
 WINDOW_NAME = "SecureSight"
@@ -38,11 +38,22 @@ class GestureController:
         self.mouse = mouse
         self.cv2 = cv2_module
         self.screen_width, self.screen_height = screen_size
-        self.smoothing = SmoothingState()
+        self.smoothing = self._new_smoother()
         self.fist_timer = FistHoldTimer()
         self.click_edges = ClickEdgeDetector()
         self.debug_overlay = False
         self._debug_snapshot: Optional[Tuple[str, ...]] = None
+
+    @staticmethod
+    def _new_smoother() -> CursorSmoother:
+        return CursorSmoother(
+            smoothing=config.PUBLIC_CURSOR_SMOOTHING,
+            jitter_threshold=config.PUBLIC_CURSOR_JITTER_THRESHOLD,
+            sample_window=config.PUBLIC_CURSOR_MEDIAN_WINDOW,
+        )
+
+    def reset_smoothing(self) -> None:
+        self.smoothing = self._new_smoother()
 
     def _reset_absent_hand(self, now: float) -> None:
         self.fist_timer.update(False, False, now)
@@ -92,19 +103,23 @@ class GestureController:
         mapped_x, mapped_y = map_to_screen(
             cursor_point[0],
             cursor_point[1],
-            self.screen_width,
-            self.screen_height,
+            max(0, self.screen_width - 1),
+            max(0, self.screen_height - 1),
         )
         emitted = self.smoothing.update(mapped_x, mapped_y)
         if emitted is not None:
-            # SmoothingState emits integer cursor coordinates; mapping and its
-            # smoothing history remain floating point until this boundary.
+            # Mapping and smoothing remain floating point until this boundary.
             self.mouse.move(*emitted)
 
         thumb = points[4]
         left_distance = math.hypot(points[8][0] - thumb[0], points[8][1] - thumb[1])
         right_distance = math.hypot(points[12][0] - thumb[0], points[12][1] - thumb[1])
-        left_click, right_click = self.click_edges.update(left_distance, right_distance)
+        palm_width = math.hypot(
+            points[5][0] - points[17][0], points[5][1] - points[17][1]
+        )
+        left_click, right_click = self.click_edges.update(
+            left_distance, right_distance, palm_width=palm_width
+        )
         if self.debug_overlay:
             self._set_debug_snapshot(points, fist, left_distance, right_distance)
         if left_click:
@@ -153,10 +168,10 @@ class GestureController:
                 right_distance,
                 right_ratio_text if right_ratio is None else right_ratio_text + "x palm",
             ),
-            "Palm width: {:.1f}px | click <{}px | release >{}px".format(
+            "Palm: {:.1f}px | pinch <{:.2f}x palm | release >{:.2f}x palm".format(
                 palm_width,
-                config.CLICK_THRESHOLD,
-                config.CLICK_RELEASE_THRESHOLD,
+                config.CLICK_PINCH_ACTIVATION_PALM_RATIO,
+                config.CLICK_PINCH_RELEASE_PALM_RATIO,
             ),
             "Fist: {} | thumb folded: {} | fingers i:{} m:{} r:{} p:{}".format(
                 fist,

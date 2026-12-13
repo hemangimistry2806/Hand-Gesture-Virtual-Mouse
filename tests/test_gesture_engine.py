@@ -309,6 +309,16 @@ def test_b7_activation_and_release_thresholds_are_strict():
     detector = ClickEdgeDetector()
     assert detector.update(40, 100) == (False, False)
     assert detector.update(39, 100) == (True, False)
+
+
+def test_b7_pinch_thresholds_scale_with_palm_size():
+    detector = ClickEdgeDetector()
+    # A larger hand image gets a proportionally larger activation boundary.
+    assert detector.update(50, 100, palm_width=150) == (True, False)
+    assert detector.update(70, 100, palm_width=150) == (False, False)
+    # It re-arms only after crossing the matching scaled release boundary.
+    assert detector.update(90, 100, palm_width=150) == (False, False)
+    assert detector.update(50, 100, palm_width=150) == (True, False)
     assert detector.update(50, 100) == (False, False)
     assert detector.update(40, 100) == (False, False)
     assert detector.update(51, 100) == (False, False)

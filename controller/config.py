@@ -10,11 +10,17 @@ SMOOTHING = 7
 JITTER_THRESHOLD = 5
 CLICK_THRESHOLD = 40
 
-# Baseline PyAutoGUI per-call pause; retained unchanged for Step 1.1.
-PYAUTOGUI_PAUSE_S = 0.1
+# Avoid PyAutoGUI's 100 ms default delay, which caps a 21 FPS loop near 10 updates/s.
+PYAUTOGUI_PAUSE_S = 0.0
+PUBLIC_CURSOR_SMOOTHING = 3.0
+PUBLIC_CURSOR_JITTER_THRESHOLD = 5.0
+PUBLIC_CURSOR_MEDIAN_WINDOW = 3
 
 # Proposed hysteresis value; tune on landmark fixtures, NOT validated.
 CLICK_RELEASE_THRESHOLD = 50
+# Scale-aware pinch thresholds; provisional until real recorded-hand tuning.
+CLICK_PINCH_ACTIVATION_PALM_RATIO = 0.42
+CLICK_PINCH_RELEASE_PALM_RATIO = 0.55
 
 # Provisional evaluation default, not a selected or validated winner.
 FOLD_DETECTION_CANDIDATE = "joint_angle"

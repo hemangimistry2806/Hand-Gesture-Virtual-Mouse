@@ -2,10 +2,12 @@
 
 Status: reference for Public mode and shared Private-mode gesture calculations.
 
-Public mode launches `Mouse.py` directly in a separate Python process. That
-file is the unchanged baseline and retains the behavior described here. The
-Private controller reuses its useful gesture and cursor calculations but adds
-a hand-selection gate; it does not change the Public baseline.
+Public mode launches `Mouse.py` directly in a separate Python process. The
+baseline behavior below records the original implementation. Targeted fixes
+add a three-sample median filter, 1/3 easing, a 5 px deadband, and remove
+PyAutoGUI's 100 ms per-call delay. The fist classifier now uses the shared
+rotation-tolerant candidate. Pinches are edge-triggered and scaled to palm
+width; thresholds remain provisional pending recorded-hand tuning.
 
 ## Original behavior
 
@@ -49,13 +51,14 @@ The separate Private controller uses the pure `gesture_engine.py` calculations:
 - B4 keeps polling quit keys during camera recovery and exits cleanly on timeout.
 - B5 surfaces failures, prohibits later mouse actions for that run, and exits
   non-zero after cleanup.
-- B7 emits edge-triggered clicks with independent left/right state and left
-  priority. This is a Private controller behavior; Public retains original
-  `Mouse.py` click repetition.
+- B7 emits one click per pinch edge in both modes, with independent left/right
+  state and left priority. The activation/release ratios are provisional.
 - B9 seeds smoothing from the first valid mapped position. Private suspension
   resets smoothing before verified resumption.
 
-The controller keeps `CLICK_RELEASE_THRESHOLD = 50` and
-`MIN_PALM_WIDTH_PX = 1.0` marked as proposed, not validated. `PYAUTOGUI_PAUSE_S`
-is 0.1 seconds, matching the baseline default. No implementation changes are
-made to the original `Mouse.py`.
+The controller keeps `CLICK_RELEASE_THRESHOLD = 50` as the fallback for calls
+without palm width. Normal gesture control uses provisional activation and
+release ratios of 0.42 and 0.55 times palm width. These ratios and
+`MIN_PALM_WIDTH_PX = 1.0` remain proposed, not validated. The original
+PyAutoGUI pause default was 0.1 seconds; it is now set to 0.0 for Public and
+Private mouse actions so the camera loop is not throttled by a fixed delay.

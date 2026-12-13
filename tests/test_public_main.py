@@ -15,6 +15,10 @@ def hand():
             for landmark_id in range(21)]
 
 
+def shifted_hand(shift):
+    return [[landmark_id, x + shift, y] for landmark_id, x, y in hand()]
+
+
 def fist_hand():
     points = {item[0]: item[1:] for item in hand()}
     points[5], points[17], points[4] = (100, 100), (160, 100), (105, 100)
@@ -135,10 +139,28 @@ def test_shared_gesture_controller_resets_on_absence_and_malformed_hand():
 
 def test_shared_gesture_controller_moves_and_clicks_selected_hand():
     cv2, mouse = FakeCV2(), FakeMouse()
-    controller = GestureController(FakeTracker([[hand()]]), mouse, cv2, (1920, 1080))
+    controller = GestureController(
+        FakeTracker([[hand()], [shifted_hand(100)]]), mouse, cv2, (1920, 1080)
+    )
     controller.process_frame(object(), 1.0)
-    assert mouse.actions[0][0] == "move"
     assert ("click", "left") in mouse.actions
+    controller.process_frame(object(), 2.0)
+    assert any(action[0] == "move" for action in mouse.actions)
+
+
+def test_cursor_mapping_uses_last_valid_desktop_pixel(monkeypatch):
+    import controller.main as main_module
+
+    dimensions = []
+
+    def map_for_screen(x, y, width, height):
+        dimensions.append((width, height))
+        return float(width), float(height)
+
+    monkeypatch.setattr(main_module, "map_to_screen", map_for_screen)
+    controller = GestureController(None, FakeMouse(), FakeCV2(), (1920, 1080))
+    controller.process_hand(object(), hand(), 1.0)
+    assert dimensions == [(1919, 1079)]
 
 
 def test_private_selected_hand_api_suspends_without_mouse_actions():
@@ -179,7 +201,7 @@ def test_mouse_executor_disables_further_calls_after_execution_error():
     backend = Backend()
     executor = MouseExecutor(backend)
     assert backend.FAILSAFE is False
-    assert backend.PAUSE == 0.1
+    assert backend.PAUSE == 0.0
     with pytest.raises(MouseExecutionError):
         executor.move(1, 2)
     with pytest.raises(MouseExecutionError):
