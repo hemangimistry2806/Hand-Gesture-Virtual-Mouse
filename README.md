@@ -1,45 +1,68 @@
-# 🚀 Virtual Hand-Gesture Mouse Control (AI + OpenCV + MediaPipe)
+# SecureSight
 
-A powerful hand-gesture-based virtual mouse system using **MediaPipe**, **OpenCV**, and **PyAutoGUI**.  
-Control your computer cursor using **just your hand** — no sensor, no gloves, no expensive hardware.
+SecureSight is a locally run, webcam-based virtual mouse with two modes:
 
-This project is perfect for Computer Vision learners, AI enthusiasts, or anyone who wants to feel like Tony Stark.
+- **Public** launches the original `Mouse.py` unchanged.
+- **Private** enrolls a hand using the webcam and stores a local, feature-only
+  profile. The current build can enroll and evaluate profiles, but Private
+  mouse control is deliberately disabled until real-user matching results are
+  reviewed.
 
----
+The hand matcher is an experimental filter against accidental control. It is
+not biometric identity verification, does not prove who is holding the hand,
+and does not defend against a photo or screen replay.
 
-## 📸 Demo Screenshot
-![Hand Tracking Demo](hands-points.png)
+## Run
 
-## 🖥️ Terminal Output
-![Terminal Demo](terminal-output.png)
+Use Python 3.9.13 and install the existing project dependencies:
 
+```powershell
+python -m pip install -r requirements.txt
+python -m controller.main
+```
 
----
+Choose `1` for Public, `2` for Private, or `q` to quit. Public starts the
+repository's unchanged `Mouse.py` as a subprocess. Private opens a camera
+preview and begins enrollment if no profile exists. During enrollment, place
+one open hand in the guide and slowly rotate it and vary its distance. At least
+30 valid frames are collected. The profile is stored at
+`.securesight/hand_profile.json`; no camera images are stored. In Private mode,
+`e` re-enrolls, `d` deletes the saved profile, and `q` or Esc exits.
 
-## ✨ Features
-- Hand tracking using MediaPipe
-- Move mouse cursor with hand movement
-- Click using finger gestures
-- Smooth cursor movement using interpolation
-- Works on any webcam
+The profile folder and internal validation captures are excluded by
+`.gitignore`. The profile is not encrypted; it relies on the local Windows
+account's file permissions and should be treated as sensitive data.
 
----
+## Private-mode validation
 
-## 🧠 How It Works
-1. MediaPipe detects 21 hand landmarks.
-2. Index fingertip coordinates are extracted.
-3. Coordinates are mapped to screen size.
-4. Cursor moves according to finger movement.
-5. Clicks are detected using finger distance logic.
+Landmark geometry can vary with perspective, occlusion, lighting, and detector
+quality. Similar hands can have similar proportions. The enrolled hand is
+matched using 23 segment/palm ratios normalized by palm width, with MediaPipe
+handedness used only as a side filter. Private mouse control remains disabled
+until genuine and impostor scores are measured.
 
----
+For internal evaluation, collect anonymous samples using:
 
-# 📦 Requirements
+```powershell
+python tools/capture_hand_validation.py
+python tools/evaluate_hand_matching.py fixtures/hand_validation.jsonl --enrolled-subject owner
+```
 
-Install the required Python libraries:
+Use separate enrollment, development, and validation captures. Include the
+enrolled hand and at least three other people in both development and held-out
+validation sets. Report the score distributions and false-accept/false-reject
+rates. The evaluation tool reports a candidate threshold but never enables
+Private control. Review the results before changing that policy. Captures
+contain feature numbers only; remove them when evaluation is complete.
 
-## 🏃‍♂️ Run the Project
-```bash
-pip install opencv-python mediapipe pyautogui numpy
-pip install -r requirements.txt
-python Mouse.py
+## Development checks
+
+```powershell
+python -B -m pytest -q -p no:cacheprovider
+```
+
+Automated tests use synthetic landmarks and mocks. They do not replace webcam,
+display, mouse, or real-person hand-matching validation.
+
+`tools/record_fixtures.py` is an internal gesture-fixture recorder. It is not
+the application UI.
