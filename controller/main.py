@@ -1,34 +1,31 @@
-"""Runnable Public-mode controller; importing this module opens no resources."""
+"""Two-mode launcher; importing this module opens no camera or GUI resources."""
 
 import math
-import time
-from typing import Any, Callable, Optional, Sequence, Tuple
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Optional, Sequence, Tuple
 
 from . import config
-from .camera import Camera, CameraFailure
 from .gesture_engine import (
     ClickEdgeDetector,
     FistHoldTimer,
     LandmarkError,
     SmoothingState,
     control_point,
+    finger_fold_states,
     is_fist,
     map_to_screen,
-    finger_fold_states,
     thumb_is_folded,
     validate_landmarks,
 )
-from .hand_tracker import HandTracker
-from .mouse_executor import MouseExecutionError, MouseExecutor
 
 FIST_EXIT_SECONDS = 2.0
-REOPEN_INTERVAL_SECONDS = 1.0
 WINDOW_NAME = "SecureSight"
-START_PROMPT = "1 = Public   2 = Private (not available yet)   q = quit"
 
 
-class PublicMode:
-    """Frame-level Public behavior, separated for hardware-free testing."""
+class GestureController:
+    """Shared original-style gesture and cursor pipeline for selected hands."""
 
     def __init__(
         self,
@@ -36,13 +33,11 @@ class PublicMode:
         mouse: Any,
         cv2_module: Any,
         screen_size: Tuple[int, int],
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.tracker = tracker
         self.mouse = mouse
         self.cv2 = cv2_module
         self.screen_width, self.screen_height = screen_size
-        self.clock = clock
         self.smoothing = SmoothingState()
         self.fist_timer = FistHoldTimer()
         self.click_edges = ClickEdgeDetector()
@@ -55,13 +50,18 @@ class PublicMode:
 
     def process_frame(self, frame: Any, now: float) -> Tuple[Any, bool]:
         """Return preview and whether the two-second fist exit was reached."""
-        self._debug_snapshot = None
         preview, hands = self.tracker.process_with_frame(frame)
-        if not hands:
+        return self.process_hand(preview, hands[0] if hands else None, now)
+
+    def process_hand(
+        self, preview: Any, landmarks: Optional[Sequence[Sequence[float]]], now: float
+    ) -> Tuple[Any, bool]:
+        """Process exactly one selected hand, or suspend on ``None``."""
+        self._debug_snapshot = None
+        if landmarks is None:
             self._reset_absent_hand(now)
             return preview, False
 
-        landmarks = hands[0]
         try:
             points = validate_landmarks(landmarks)
             cursor_point = control_point(landmarks)
@@ -206,121 +206,41 @@ def _draw_status(cv2_module: Any, frame: Any, mode: str, fps: float) -> None:
     )
 
 
-def run_application(
-    camera: Any,
-    tracker: Any,
-    mouse: Any,
-    cv2_module: Any,
-    clock: Callable[[], float] = time.monotonic,
-    stderr: Any = None,
-    frame_clock: Callable[[], float] = time.perf_counter,
-) -> int:
-    """Run selection and Public mode using supplied adapters."""
-    import sys
-
-    error_stream = stderr if stderr is not None else sys.stderr
-    last_reopen_at: Optional[float] = None
-    previous_frame_at: Optional[float] = None
-    public: Optional[PublicMode] = None
-
-    try:
-        while True:
-            frame_started_at = frame_clock()
-            try:
-                success, frame = camera.read()
-            except CameraFailure as exc:
-                print("Camera error: {}".format(exc), file=error_stream)
-                return 1
-
-            now = clock()
-            if not success or frame is None:
-                # waitKey is called on every failed read so q/Esc remains usable.
-                key = cv2_module.waitKey(1) & 0xFF
-                if key in (ord("q"), 27):
-                    return 0
-                if last_reopen_at is None or now - last_reopen_at >= REOPEN_INTERVAL_SECONDS:
-                    last_reopen_at = now
-                    try:
-                        camera.reopen()
-                    except CameraFailure as exc:
-                        print("Camera error: {}".format(exc), file=error_stream)
-                        return 1
-                continue
-
-            last_reopen_at = None
-            if public is None:
-                cv2_module.putText(
-                    frame,
-                    START_PROMPT,
-                    (12, 28),
-                    cv2_module.FONT_HERSHEY_SIMPLEX,
-                    0.65,
-                    (0, 255, 255),
-                    2,
-                )
-                cv2_module.imshow(WINDOW_NAME, frame)
-                key = cv2_module.waitKey(1) & 0xFF
-                if key in (ord("q"), 27):
-                    return 0
-                if key == ord("1"):
-                    public = PublicMode(
-                        tracker,
-                        mouse,
-                        cv2_module,
-                        mouse.screen_size(),
-                        clock,
-                    )
-                # Key 2 intentionally has no Private implementation yet.
-                continue
-
-            elapsed = 0.0 if previous_frame_at is None else now - previous_frame_at
-            previous_frame_at = now
-            fps = 1.0 / elapsed if elapsed > 0 else 0.0
-            preview, fist_exit = public.process_frame(frame, now)
-            frame_ms = (frame_clock() - frame_started_at) * 1000.0
-            public.draw_debug_overlay(preview, fps, frame_ms)
-            _draw_status(cv2_module, preview, "Public", fps)
-            cv2_module.imshow(WINDOW_NAME, preview)
-            if fist_exit:
-                return 0
-            key = cv2_module.waitKey(1) & 0xFF
-            if key in (ord("q"), 27):
-                return 0
-            if key == ord("d"):
-                public.debug_overlay = not public.debug_overlay
-    except MouseExecutionError as exc:
-        print("Mouse execution error: {}".format(exc), file=error_stream)
-        return 1
-    finally:
-        try:
-            tracker.close()
-        finally:
-            try:
-                camera.release()
-            finally:
-                cv2_module.destroyAllWindows()
+def choose_mode(input_fn=None, output_fn=print) -> str:
+    """Prompt for the only two product modes or application quit."""
+    reader = input if input_fn is None else input_fn
+    while True:
+        output_fn("SecureSight: 1 = Public   2 = Private   q = quit")
+        choice = reader("Choose mode: ").strip().lower()
+        if choice in ("1", "public"):
+            return "public"
+        if choice in ("2", "private"):
+            return "private"
+        if choice in ("q", "quit"):
+            return "quit"
+        output_fn("Choose Public, Private, or quit.")
 
 
-def main() -> int:
-    """Construct hardware adapters and run the application."""
-    import cv2
+def launch_original_mouse(root: Optional[Path] = None, runner=None) -> int:
+    """Launch the unchanged baseline script in a separate Python process."""
+    repository_root = root or Path(__file__).resolve().parents[1]
+    run = subprocess.call if runner is None else runner
+    return int(
+        run([sys.executable, str(repository_root / "Mouse.py")], cwd=str(repository_root))
+    )
 
-    camera = Camera(cv2_module=cv2)
-    tracker = None
-    try:
-        tracker = HandTracker(cv2_module=cv2)
-        mouse = MouseExecutor()
-    except Exception:
-        try:
-            if tracker is not None:
-                tracker.close()
-        finally:
-            try:
-                camera.release()
-            finally:
-                cv2.destroyAllWindows()
-        raise
-    return run_application(camera, tracker, mouse, cv2)
+
+def main(input_fn=None, output_fn=print, public_runner=None, private_runner=None) -> int:
+    """Run the two-mode launcher without opening hardware during import."""
+    mode = choose_mode(input_fn=input_fn, output_fn=output_fn)
+    if mode == "quit":
+        return 0
+    if mode == "public":
+        return launch_original_mouse(runner=public_runner)
+    if private_runner is None:
+        from .private_mode import run_private_session
+        private_runner = run_private_session
+    return int(private_runner())
 
 
 if __name__ == "__main__":

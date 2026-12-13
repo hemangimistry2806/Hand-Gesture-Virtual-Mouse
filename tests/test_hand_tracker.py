@@ -108,6 +108,32 @@ def test_tracker_returns_empty_list_when_no_hand_is_detected():
     assert tracker.process(SimpleNamespace(shape=(100, 200, 3))) == []
 
 
+def test_tracker_returns_per_hand_handedness_for_private_filtering():
+    handedness = [
+        SimpleNamespace(classification=[SimpleNamespace(label="Right", score=0.91)]),
+        SimpleNamespace(classification=[SimpleNamespace(label="Left", score=0.88)]),
+    ]
+    results = SimpleNamespace(
+        multi_hand_landmarks=[fake_hand(), fake_hand(10)],
+        multi_handedness=handedness,
+    )
+    mp, constructed = fake_mediapipe(results)
+    tracker = HandTracker(
+        mediapipe_module=mp,
+        cv2_module=FakeCV2(),
+        max_num_hands=2,
+    )
+    _, detections = tracker.process_detections_with_frame(
+        SimpleNamespace(shape=(100, 200, 3))
+    )
+    assert constructed["kwargs"]["max_num_hands"] == 2
+    assert len(detections) == 2
+    assert detections[0].landmarks[5] == [5, 10, 6]
+    assert detections[0].handedness == "Right"
+    assert detections[0].handedness_score == 0.91
+    assert detections[1].handedness == "Left"
+
+
 def test_adapter_modules_import_without_opencv_or_mediapipe():
     script = r"""
 import builtins

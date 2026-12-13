@@ -8,3 +8,5 @@ node_modules/
 *.db
 *.sqlite
 *.sqlite3
+/.securesight/
+/fixtures/hand_validation*.jsonl
