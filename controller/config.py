@@ -8,6 +8,9 @@ SMOOTHING = 7
 JITTER_THRESHOLD = 5
 CLICK_THRESHOLD = 40
 
+# Baseline PyAutoGUI per-call pause; retained unchanged for Step 1.1.
+PYAUTOGUI_PAUSE_S = 0.1
+
 # Proposed hysteresis value; tune on landmark fixtures, NOT validated.
 CLICK_RELEASE_THRESHOLD = 50
 
