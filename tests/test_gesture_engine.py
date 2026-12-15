@@ -121,11 +121,11 @@ def test_b2_partial_flexion_is_exposed_for_candidate_comparison():
     assert is_fist(partially_folded, "relative_distance") is False
 
 
-def test_control_point_uses_integer_midpoint():
+def test_control_point_follows_index_fingertip():
     hand = synthetic_hand()
     hand[8] = [8, 20, 21]
     hand[12] = [12, 25, 28]
-    assert control_point(hand) == (22, 24)
+    assert control_point(hand) == (20, 21)
 
 
 @pytest.mark.parametrize("angle", [0.0, math.pi, math.radians(67)])
@@ -327,12 +327,25 @@ def test_b7_pinch_thresholds_scale_with_palm_size():
     assert detector.update(50, 100, palm_width=150) == (True, False)
     assert detector.update(70, 100, palm_width=150) == (False, False)
     # It re-arms only after crossing the matching scaled release boundary.
-    assert detector.update(90, 100, palm_width=150) == (False, False)
+    assert detector.update(95, 100, palm_width=150) == (False, False)
     assert detector.update(50, 100, palm_width=150) == (True, False)
     assert detector.update(50, 100) == (False, False)
     assert detector.update(40, 100) == (False, False)
     assert detector.update(51, 100) == (False, False)
     assert detector.update(39, 100) == (True, False)
+
+
+def test_b7_more_responsive_scale_aware_pinch_activation_and_release():
+    detector = ClickEdgeDetector()
+    palm_width = 100.0
+    activation, release = detector._thresholds(palm_width)
+    assert activation == palm_width * config.CLICK_PINCH_ACTIVATION_PALM_RATIO
+    assert release == palm_width * config.CLICK_PINCH_RELEASE_PALM_RATIO
+    assert detector.update(activation, 100, palm_width) == (False, False)
+    assert detector.update(activation - 1, 100, palm_width) == (True, False)
+    assert detector.update(release, 100, palm_width) == (False, False)
+    assert detector.update(release + 1, 100, palm_width) == (False, False)
+    assert detector.update(activation - 1, 100, palm_width) == (True, False)
 
 
 def test_b7_held_right_pinch_emits_one_click():

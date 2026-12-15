@@ -30,20 +30,23 @@ or ambiguous.
 1. If no valid profile exists at `.securesight/hand_profile.json` (or if the
    stored file is corrupted), Private mode enters enrollment and notifies the user.
 2. Enrollment draws a guide box and checks per-frame observation quality:
-   single hand detected, handedness confidence `>= 0.7`, consistent handedness,
+   one or two hands detected separately, handedness confidence `>= 0.7`,
+   stable side labels,
    palm width in `[30, 240]` px, wrist and middle MCP inside the guide box,
    open hand (`<= 1` folded finger and not a fist), and frontal palm aspect
    ratio in `[0.65, 2.45]` before sampling at least 30 valid frames per hand.
    Consistency across each side's samples is checked before saving. `S` saves
-   after one side; scanning both left and right stores independent templates.
+   after both sides have enough samples; scanning both left and right stores
+   independent templates.
    Pressing `E` to add a side keeps the existing template for the other side;
    re-enrolling an existing side replaces only that side's template.
 3. The app stores only derived numeric features and anatomical hand-side labels
    in `.securesight/hand_profile.json`. The tracker mirrors frames before
    MediaPipe processing, whose handedness convention expects mirrored input;
    the reported Left/Right labels are kept unchanged. Each hand remains a
-   separate 21-landmark collection. No camera frames or images are saved.
-   The user can enroll/re-enroll (`e`), finish with current hand(s) (`s`),
+   separate 21-landmark collection. Both sides may be sampled simultaneously
+   or one at a time. No camera frames or images are saved. The user can
+   enroll/re-enroll (`e`), finish with both sides (`s`),
    cancel re-enrollment (`c`), delete the profile (`d`), toggle debug (`x`),
    or exit (`q`/`Esc`).
 4. During operation, the tracker detects up to two hands. Candidate matching

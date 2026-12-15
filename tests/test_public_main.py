@@ -152,16 +152,19 @@ def test_shared_gesture_controller_moves_and_clicks_selected_hand():
 def test_cursor_mapping_uses_last_valid_desktop_pixel(monkeypatch):
     import controller.main as main_module
 
-    dimensions = []
+    mapped_inputs = []
 
     def map_for_screen(x, y, width, height, frame_margin=None):
-        dimensions.append((width, height, frame_margin))
+        mapped_inputs.append((x, y, width, height, frame_margin))
         return float(width), float(height)
 
     monkeypatch.setattr(main_module, "map_to_screen", map_for_screen)
     controller = GestureController(None, FakeMouse(), FakeCV2(), (1920, 1080))
     controller.process_hand(object(), hand(), 1.0)
-    assert dimensions == [(1919, 1079, config.PRIVATE_CONTROL_MARGIN)]
+    index_x, index_y = hand()[8][1:]
+    assert mapped_inputs == [
+        (index_x, index_y, 1919, 1079, config.PRIVATE_CONTROL_MARGIN)
+    ]
 
 
 def test_private_selected_hand_api_suspends_without_mouse_actions():

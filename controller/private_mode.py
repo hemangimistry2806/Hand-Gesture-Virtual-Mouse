@@ -399,9 +399,9 @@ def _draw_enrollment_guide(
         1,
     )
     controls = (
-        "S save one/both | E restart | C cancel | Q exit"
+        "S finish both | E restart | C cancel | Q exit"
         if has_backup
-        else "S save one/both | E restart | Q exit"
+        else "S finish both | E restart | Q exit"
     )
     cv2_module.putText(
         frame,
@@ -545,8 +545,6 @@ def _build_enrolled_profile(
         return None, "Need at least {} valid samples from one hand".format(
             config.MIN_ENROLLMENT_SAMPLES
         ), ()
-    if require_both and len(ready) != 2:
-        return None, "Show your other hand, or press S to save this hand", ()
     for side, samples in ready.items():
         consistent, reason = is_enrollment_consistent(samples, side)
         if not consistent:
@@ -562,7 +560,66 @@ def _build_enrolled_profile(
                 else existing_profile["additional_hands"][side]
             )
     combined.update(ready)
+    if require_both and set(combined) != {"Left", "Right"}:
+        return None, "Enroll both Left and Right hands before saving", ()
     return create_profile_from_hand_features(combined), "", ()
+
+
+def _enrollment_has_both_sides(
+    collected_by_side: dict, existing_profile: Optional[dict] = None
+) -> bool:
+    """Return true once each side has a template and new samples were collected."""
+    ready_sides = {
+        side
+        for side, samples in collected_by_side.items()
+        if side in ("Left", "Right")
+        and len(samples) >= config.MIN_ENROLLMENT_SAMPLES
+    }
+    if not ready_sides:
+        return False
+    enrolled_sides = set(ready_sides)
+    if existing_profile is not None:
+        enrolled_sides.update(profile_handednesses(existing_profile))
+    return enrolled_sides == {"Left", "Right"}
+
+
+def _collect_enrollment_frame(
+    detections: Sequence[HandDetection],
+    frame_shape: Optional[Sequence[int]],
+    frame_index: int,
+    collected_by_side: dict,
+) -> Tuple[str, bool]:
+    """Collect valid Left and Right observations independently in one frame."""
+    if not detections:
+        return "Show open palm(s) in the guide", False
+
+    feedback = []
+    seen_sides = set()
+    accepted_any = False
+    for detection in detections:
+        side = detection.handedness
+        if side not in ("Left", "Right"):
+            feedback.append("Hand side unclear")
+            continue
+        if side in seen_sides:
+            feedback.append("{} label duplicated; separate hands".format(side))
+            continue
+        seen_sides.add(side)
+        valid, reason, features = assess_enrollment_sample(
+            detection.landmarks,
+            side,
+            detection.handedness_score,
+            expected_side=None,
+            frame_shape=frame_shape,
+        )
+        if not valid or features is None:
+            feedback.append("{}: {}".format(side, reason))
+            continue
+        accepted_any = True
+        feedback.append("{}: ready".format(side))
+        if frame_index % config.ENROLLMENT_FRAME_STRIDE == 0:
+            collected_by_side[side].append(features)
+    return " | ".join(feedback), accepted_any
 
 
 def _reset_session_control(
@@ -700,27 +757,17 @@ def run_private_session() -> int:
                 gate.reset()
                 if control is not None:
                     control.reset_for_suspension(now)
-                feedback = notice_text or "Enroll either hand; the second hand is optional"
-                accepted_now = False
-                if len(detections) == 0:
-                    feedback = notice_text or "No hand detected - place one open hand in box"
-                elif len(detections) > 1:
-                    feedback = "Multiple hands detected - show only one hand"
-                else:
-                    det = detections[0]
-                    valid, feedback, feature_vector = assess_enrollment_sample(
-                        det.landmarks,
-                        det.handedness,
-                        det.handedness_score,
-                        expected_side=None,
-                        frame_shape=getattr(preview, "shape", None),
-                    )
-                    if valid and feature_vector is not None:
-                        notice_text = ""
-                        feedback = "{} hand: {}".format(det.handedness, feedback)
-                        accepted_now = True
-                        if frame_index % config.ENROLLMENT_FRAME_STRIDE == 0:
-                            collected_by_side[det.handedness].append(feature_vector)
+                feedback = notice_text or "Show both hands, or enroll them one at a time"
+                feedback, accepted_now = _collect_enrollment_frame(
+                    detections,
+                    getattr(preview, "shape", None),
+                    frame_index,
+                    collected_by_side,
+                )
+                if notice_text and not detections:
+                    feedback = notice_text
+                if accepted_now:
+                    notice_text = ""
                 _draw_enrollment_guide(
                     cv2,
                     preview,
@@ -729,10 +776,7 @@ def run_private_session() -> int:
                     backup_profile is not None,
                     accepted_now,
                 )
-                if all(
-                    len(collected_by_side[side]) >= config.MIN_ENROLLMENT_SAMPLES
-                    for side in ("Left", "Right")
-                ):
+                if _enrollment_has_both_sides(collected_by_side, backup_profile):
                     save_enrollment(now, require_both=True)
             else:
                 if profile is not None and controls_enabled and threshold_policy is not None:
@@ -843,7 +887,7 @@ def run_private_session() -> int:
             if key in (ord("q"), 27):
                 return 0
             if key == ord("s") and enrolling:
-                save_enrollment(now)
+                save_enrollment(now, require_both=True)
             if key == ord("e"):
                 if not enrolling and profile is not None:
                     backup_profile = profile

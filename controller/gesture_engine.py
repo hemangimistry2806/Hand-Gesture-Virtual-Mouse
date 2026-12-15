@@ -65,14 +65,9 @@ def validate_landmarks(landmarks: Landmarks) -> Dict[int, Point]:
 
 
 def control_point(landmarks: Landmarks) -> Tuple[int, int]:
-    """Return the baseline integer-division midpoint of tips 8 and 12."""
+    """Return the integer pixel coordinate of the index fingertip (landmark 8)."""
     points = validate_landmarks(landmarks)
-    index_tip = points[8]
-    middle_tip = points[12]
-    return (
-        (index_tip[0] + middle_tip[0]) // 2,
-        (index_tip[1] + middle_tip[1]) // 2,
-    )
+    return points[8]
 
 
 def _interp_clamped(value: float, low: float, high: float, output_high: float) -> float:

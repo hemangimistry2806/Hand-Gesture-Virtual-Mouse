@@ -28,26 +28,31 @@ python -m controller.main
 
 Choose `1` (`public`), `2` (`private`), or `q` (`exit`).
 
+In both modes, cursor movement follows the index fingertip; thumb-index and
+thumb-middle pinches continue to control left and right clicks.
+
 - **Public mode** starts the repository's current `Mouse.py` as a subprocess.
 - **Private mode** opens the webcam preview and begins enrollment if no valid
   profile exists (missing or corrupted profiles trigger enrollment cleanly):
-  - Place one open palm inside the guide; keep it facing the camera and slowly
-    vary tilt and distance. The preview identifies whether MediaPipe sees the
-    subject's Left or Right hand.
-  - Collect 30 quality-checked samples for one hand, then press `s` to finish
-    or show the other hand and collect 30 samples for that side. Enrollment
-    saves automatically when both sides are ready. When adding a hand with `e`,
-    the existing side is kept; a newly scanned side is added, while re-scanning
-    an enrolled side replaces that side's template. The cursor stays
-    inactive while enrolling. Only numeric features and anatomical hand-side
-    labels are stored; no webcam images are saved.
+  - Enroll both anatomical hands once: show both open hands in the guide, or
+    present them one at a time. The preview identifies each MediaPipe side.
+    SecureSight collects 30 quality-checked samples for each side and saves
+    automatically when both are ready; `s` can finish once both sides have
+    enough samples. When adding a hand with `e`, the existing side is kept and
+    only the scanned side is added or replaced. The cursor stays inactive while
+    enrolling. Only numeric features and hand-side labels are stored; no camera
+    images are saved.
   - Once enrolled, 3 consecutive confident matches activate Private mouse control.
+  - Either enrolled hand can control the cursor after enrollment; switching
+    hands briefly re-verifies the new side. Use one hand at a time while
+    controlling. If both enrolled hands appear equally plausible, control
+    suspends safely.
   - Missing hand, uncertain match, multiple ambiguous hands, low tracking
     confidence, or frame gaps immediately suspend mouse actions, reset gesture
     state, and require 3 consecutive valid matches before control resumes (with
     stale pinches suppressed on re-entry).
   - Keys in Private mode: `e` enroll/re-enroll, `c` cancel re-enrollment (when a
-    prior profile exists), `s` finish enrollment with the collected hand(s),
+    prior profile exists), `s` finish enrollment after both sides are ready,
     `d` delete saved profile, `x` toggle debug overlay,
     `q` or `Esc` (or 2-second fist hold) exit.
 

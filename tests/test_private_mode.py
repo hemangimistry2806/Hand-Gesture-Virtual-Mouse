@@ -397,19 +397,20 @@ def test_private_session_enrolls_verifies_clicks_moves_and_renders_debug(tmp_pat
     left_pinch_h = _open_palm_hand(shift=(180.0, 130.0), pinch="left")
     right_pinch_h = _open_palm_hand(shift=(180.0, 130.0), pinch="right")
 
-    # 30 enrollment frames + 3 verify frames (3rd activates & seeds smoother)
+    # Both hands enroll together for 30 frames + 3 verify frames
+    # (3rd activates & seeds smoother)
     # + 1 moved frame + 1 left pinch + 1 open release + 1 right pinch
     detections_seq = (
-        [[HandDetection(open_h, "Right", 0.95)]] * config.MIN_ENROLLMENT_SAMPLES
+        [[HandDetection(open_h, "Right", 0.95), HandDetection(open_h, "Left", 0.95)]]
+        * config.MIN_ENROLLMENT_SAMPLES
         + [[HandDetection(open_h, "Right", 0.95)]] * 3
         + [[HandDetection(moved_h, "Right", 0.95)]]
         + [[HandDetection(left_pinch_h, "Right", 0.95)]]
         + [[HandDetection(moved_h, "Right", 0.95)]]
         + [[HandDetection(right_pinch_h, "Right", 0.95)]]
     )
-    # Save one enrolled side, toggle debug after clicks, then quit.
-    keys = [-1] * (config.MIN_ENROLLMENT_SAMPLES - 1) + [ord("s")]
-    keys += [-1] * 5 + [ord("x"), ord("q")]
+    # Enrollment auto-saves once both side templates have enough samples.
+    keys = [-1] * (len(detections_seq) - 2) + [ord("x"), ord("q")]
     cv2 = _FakeCV2(keys=keys)
     mouse = _FakeMouse()
 
@@ -420,6 +421,8 @@ def test_private_session_enrolls_verifies_clicks_moves_and_renders_debug(tmp_pat
 
     assert private_mode.run_private_session() == 0
     assert profile_path.exists()
+    from controller.hand_identity import load_profile, profile_handednesses
+    assert set(profile_handednesses(load_profile(str(profile_path)))) == {"Left", "Right"}
     assert any(a[0] == "move" for a in mouse.actions)
     assert ("click", "left") in mouse.actions
     assert ("click", "right") in mouse.actions
@@ -439,8 +442,8 @@ def test_private_enrollment_can_store_both_anatomical_hands(tmp_path, monkeypatc
     left = _open_palm_hand(shift=(190.0, 100.0))
     moved_left = _open_palm_hand(shift=(230.0, 130.0))
     frames = (
-        [[HandDetection(right, "Right", 0.95)]] * config.MIN_ENROLLMENT_SAMPLES
-        + [[HandDetection(left, "Left", 0.95)]] * config.MIN_ENROLLMENT_SAMPLES
+        [[HandDetection(right, "Right", 0.95), HandDetection(left, "Left", 0.95)]]
+        * config.MIN_ENROLLMENT_SAMPLES
         + [[HandDetection(left, "Left", 0.95)]] * 3
         + [[HandDetection(moved_left, "Left", 0.95)]]
     )

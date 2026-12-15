@@ -1,6 +1,7 @@
 """Deterministic tests for Public cursor jitter suppression and easing."""
 
 from controller.cursor_smoothing import CursorSmoother
+from controller import config
 
 
 def test_first_target_seeds_filter_and_stationary_noise_emits_no_move():
@@ -27,3 +28,16 @@ def test_integer_conversion_happens_only_for_emitted_cursor_position():
     output = smoother.update(100.5, 200.5)
     assert output == (23, 46)
     assert smoother.previous == (23.142857142857142, 46.42857142857143)
+
+
+def test_configured_cursor_filter_responds_with_less_lag():
+    smoother = CursorSmoother(
+        smoothing=config.PUBLIC_CURSOR_SMOOTHING,
+        jitter_threshold=config.PUBLIC_CURSOR_JITTER_THRESHOLD,
+        sample_window=config.PUBLIC_CURSOR_MEDIAN_WINDOW,
+    )
+    assert smoother.update(500.0, 400.0) is None
+    moved = smoother.update(900.0, 700.0)
+    assert moved is not None
+    assert moved[0] > 700
+    assert moved[1] > 550

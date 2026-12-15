@@ -6,7 +6,7 @@ import numpy as np
 import time
 from controller import config
 from controller.cursor_smoothing import CursorSmoother
-from controller.gesture_engine import ClickEdgeDetector, LandmarkError, is_fist as geometry_is_fist, validate_landmarks
+from controller.gesture_engine import ClickEdgeDetector, LandmarkError, control_point, is_fist as geometry_is_fist, validate_landmarks
 
 # --- OPTIMIZED SETTINGS FOR i5 LAPTOP ---
 W_CAM, H_CAM = 640, 480
@@ -118,9 +118,8 @@ while True:
         x_middle, y_middle = points[12]
         x_thumb, y_thumb = points[4]
 
-        # Midpoint for cursor
-        control_x = (x_index + x_middle) // 2
-        control_y = (y_index + y_middle) // 2
+        # Follow the index fingertip for cursor movement.
+        control_x, control_y = control_point(lmList)
 
         # Draw Control Box
         cv2.rectangle(img, (FRAME_R, FRAME_R), (W_CAM - FRAME_R, H_CAM - FRAME_R),
