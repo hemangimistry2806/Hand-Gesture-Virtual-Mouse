@@ -30,6 +30,58 @@ def test_gate_requires_three_consecutive_valid_frames_before_control():
     assert gate.tracking
 
 
+def test_dual_enrolled_hands_can_switch_sides_only_after_three_match_recovery():
+    from controller.hand_identity import create_profile_from_hand_features, extract_features
+
+    left_hand = synthetic_hand()
+    right_hand = synthetic_hand(offset=20.0)
+    features = {
+        "Left": [extract_features(left_hand)] * config.MIN_ENROLLMENT_SAMPLES,
+        "Right": [extract_features(right_hand)] * config.MIN_ENROLLMENT_SAMPLES,
+    }
+    profile = create_profile_from_hand_features(features)
+    gate = PrivateHandGate()
+
+    for _ in range(3):
+        result = gate.evaluate(
+            profile, [detected(right_hand, label="Right")], 0.001
+        )
+    assert result.mouse_allowed
+
+    # Changing to the other enrolled hand breaks continuity and re-verifies.
+    result = gate.evaluate(profile, [detected(left_hand, label="Left")], 0.001)
+    assert not result.mouse_allowed
+    assert result.gate_state == "VERIFYING"
+    assert result.streak == 1
+    gate.evaluate(profile, [detected(left_hand, label="Left")], 0.001)
+    result = gate.evaluate(profile, [detected(left_hand, label="Left")], 0.001)
+    assert result.mouse_allowed
+    assert result.selected.handedness == "Left"
+
+
+def test_reenrolling_second_hand_preserves_existing_side_template(monkeypatch):
+    from controller.hand_identity import (
+        create_profile_from_hand_features,
+        extract_features,
+        profile_handednesses,
+    )
+
+    old_samples = [extract_features(_open_palm_hand())] * config.MIN_ENROLLMENT_SAMPLES
+    existing = create_profile_from_hand_features({"Right": old_samples})
+    new_samples = [extract_features(_open_palm_hand(shift=(140.0, 100.0)))] * config.MIN_ENROLLMENT_SAMPLES
+    monkeypatch.setattr(
+        private_mode, "is_enrollment_consistent", lambda samples, side: (True, "")
+    )
+
+    profile, reason, _ = private_mode._build_enrolled_profile(
+        {"Left": new_samples}, existing_profile=existing
+    )
+
+    assert reason == ""
+    assert profile_handednesses(profile) == ("Right", "Left")
+    assert profile["features"] == existing["features"]
+
+
 def test_continuity_tracks_unique_nearby_hand_without_reverifying_each_frame(monkeypatch):
     gate, profile, candidate = PrivateHandGate(), make_profile(), detected()
     for _ in range(3):
@@ -39,7 +91,9 @@ def test_continuity_tracks_unique_nearby_hand_without_reverifying_each_frame(mon
     def unexpected_reverification(*args, **kwargs):
         raise AssertionError("stable continuity should not re-run template matching")
 
-    monkeypatch.setattr("controller.private_mode.match_score", unexpected_reverification)
+    monkeypatch.setattr(
+        "controller.hand_identity.match_score_features", unexpected_reverification
+    )
     assert gate.update(profile, [candidate], 0.001) == candidate
 
 
@@ -353,8 +407,9 @@ def test_private_session_enrolls_verifies_clicks_moves_and_renders_debug(tmp_pat
         + [[HandDetection(moved_h, "Right", 0.95)]]
         + [[HandDetection(right_pinch_h, "Right", 0.95)]]
     )
-    # Toggle debug on after enrollment, then quit after all frames
-    keys = [-1] * (len(detections_seq) - 2) + [ord("x"), ord("q")]
+    # Save one enrolled side, toggle debug after clicks, then quit.
+    keys = [-1] * (config.MIN_ENROLLMENT_SAMPLES - 1) + [ord("s")]
+    keys += [-1] * 5 + [ord("x"), ord("q")]
     cv2 = _FakeCV2(keys=keys)
     mouse = _FakeMouse()
 
@@ -371,6 +426,36 @@ def test_private_session_enrolls_verifies_clicks_moves_and_renders_debug(tmp_pat
     assert any("Gate: ACTIVE" in t for t in cv2.text)
     assert any("Decision: confident_match" in t for t in cv2.text)
     assert any("Provisional (unvalidated" in t for t in cv2.text)
+
+
+def test_private_enrollment_can_store_both_anatomical_hands(tmp_path, monkeypatch):
+    from controller.hand_identity import load_profile, profile_handednesses
+
+    profile_path = tmp_path / "both_hands.json"
+    monkeypatch.setattr(config, "PRIVATE_PROFILE_PATH", profile_path)
+    monkeypatch.setattr(config, "PRIVATE_CALIBRATION_PATH", tmp_path / "cal.json")
+    monkeypatch.setattr(config, "ENROLLMENT_FRAME_STRIDE", 1)
+    right = _open_palm_hand()
+    left = _open_palm_hand(shift=(190.0, 100.0))
+    moved_left = _open_palm_hand(shift=(230.0, 130.0))
+    frames = (
+        [[HandDetection(right, "Right", 0.95)]] * config.MIN_ENROLLMENT_SAMPLES
+        + [[HandDetection(left, "Left", 0.95)]] * config.MIN_ENROLLMENT_SAMPLES
+        + [[HandDetection(left, "Left", 0.95)]] * 3
+        + [[HandDetection(moved_left, "Left", 0.95)]]
+    )
+    cv2 = _FakeCV2(keys=[-1] * (len(frames) - 1) + [ord("q")])
+    mouse = _FakeMouse()
+    monkeypatch.setitem(__import__("sys").modules, "cv2", cv2)
+    monkeypatch.setattr(private_mode, "Camera", _FakeCamera)
+    monkeypatch.setattr(private_mode, "HandTracker", lambda **kw: _FakeTracker(frames))
+    monkeypatch.setattr(private_mode, "MouseExecutor", lambda: mouse)
+
+    assert private_mode.run_private_session() == 0
+    profile = load_profile(str(profile_path))
+    assert set(profile_handednesses(profile)) == {"Left", "Right"}
+    assert any(action[0] == "move" for action in mouse.actions)
+    assert any("Enrolled 2 hand(s)" in text for text in cv2.text)
 
 
 def test_private_session_corrupted_profile_cancel_reenroll_and_delete(tmp_path, monkeypatch):

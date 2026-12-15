@@ -12,11 +12,11 @@ def synthetic_hand(offset=0.0):
             for landmark_id in range(21)]
 
 
-def row(subject, split, features):
+def row(subject, split, features, handedness="Right"):
     return {
         "subject_id": subject,
         "split": split,
-        "handedness": "Right",
+        "handedness": handedness,
         "features": list(features),
     }
 
@@ -42,6 +42,23 @@ def test_evaluator_requires_three_impostor_people_per_split():
     records.extend(row("owner", split, vector) for split in ("development", "validation"))
     with pytest.raises(ValueError, match="three impostor"):
         evaluate_records(records, "owner")
+
+
+def test_evaluator_handles_separate_enrolled_templates_for_both_hands():
+    right = extract_features(synthetic_hand())
+    left = tuple(value + (0.02 if index == 0 else 0.0) for index, value in enumerate(right))
+    records = [row("owner", "enrollment", right, "Right") for _ in range(30)]
+    records.extend(row("owner", "enrollment", left, "Left") for _ in range(30))
+    for split in ("development", "validation"):
+        records.append(row("owner", split, right, "Right"))
+        records.append(row("owner", split, left, "Left"))
+        for index in range(3):
+            impostor = [value + 0.3 + index * 0.1 for value in right]
+            records.append(row("person-{}".format(index), split, impostor, "Right"))
+    report = evaluate_records(records, "owner")
+    assert set(report["enrolled_handednesses"]) == {"Left", "Right"}
+    assert report["validation_false_accept_rate"] == 0.0
+    assert report["validation_false_reject_rate"] == 0.0
 
 
 def test_threshold_selector_does_not_silently_ignore_impossible_far_limit():

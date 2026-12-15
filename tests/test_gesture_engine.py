@@ -189,6 +189,16 @@ def test_mapping_preserves_float_rounding_before_integer_truncation():
     assert int(mapped[0]) == int(interpolated_x)
 
 
+def test_private_control_margin_expands_control_area_to_30px():
+    assert config.PRIVATE_CONTROL_MARGIN == 30
+    assert map_to_screen(
+        30, 30, 1919, 1079, frame_margin=config.PRIVATE_CONTROL_MARGIN
+    ) == (0.0, 0.0)
+    assert map_to_screen(
+        610, 450, 1919, 1079, frame_margin=config.PRIVATE_CONTROL_MARGIN
+    ) == (1919.0, 1079.0)
+
+
 def test_smoothing_matches_baseline_step_after_b9_seed_and_jitter_filter():
     smoother = SmoothingState()
     first = smoother.update(800.0, 300.0)

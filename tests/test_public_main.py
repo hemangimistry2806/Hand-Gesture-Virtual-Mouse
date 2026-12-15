@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from controller import config
 from controller.main import GestureController, choose_mode, launch_original_mouse, main
 from controller.mouse_executor import MouseExecutionError, MouseExecutor
 
@@ -153,14 +154,14 @@ def test_cursor_mapping_uses_last_valid_desktop_pixel(monkeypatch):
 
     dimensions = []
 
-    def map_for_screen(x, y, width, height):
-        dimensions.append((width, height))
+    def map_for_screen(x, y, width, height, frame_margin=None):
+        dimensions.append((width, height, frame_margin))
         return float(width), float(height)
 
     monkeypatch.setattr(main_module, "map_to_screen", map_for_screen)
     controller = GestureController(None, FakeMouse(), FakeCV2(), (1920, 1080))
     controller.process_hand(object(), hand(), 1.0)
-    assert dimensions == [(1919, 1079)]
+    assert dimensions == [(1919, 1079, config.PRIVATE_CONTROL_MARGIN)]
 
 
 def test_private_selected_hand_api_suspends_without_mouse_actions():

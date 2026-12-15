@@ -33,19 +33,28 @@ or ambiguous.
    single hand detected, handedness confidence `>= 0.7`, consistent handedness,
    palm width in `[30, 240]` px, wrist and middle MCP inside the guide box,
    open hand (`<= 1` folded finger and not a fist), and frontal palm aspect
-   ratio in `[0.65, 2.45]` before sampling at least 30 valid frames. Consistency
-   across captured samples (`median dispersion <= 0.28`) is checked before saving.
-3. The app stores only derived numeric features and the MediaPipe left/right
-   side label in `.securesight/hand_profile.json`. It never writes camera
-   frames or images. The user can enroll/re-enroll (`e`), cancel re-enrollment
-   (`c`), delete the profile (`d`), toggle the debug overlay (`x`), or exit (`q`/`Esc`).
+   ratio in `[0.65, 2.45]` before sampling at least 30 valid frames per hand.
+   Consistency across each side's samples is checked before saving. `S` saves
+   after one side; scanning both left and right stores independent templates.
+   Pressing `E` to add a side keeps the existing template for the other side;
+   re-enrolling an existing side replaces only that side's template.
+3. The app stores only derived numeric features and anatomical hand-side labels
+   in `.securesight/hand_profile.json`. The tracker mirrors frames before
+   MediaPipe processing, whose handedness convention expects mirrored input;
+   the reported Left/Right labels are kept unchanged. Each hand remains a
+   separate 21-landmark collection. No camera frames or images are saved.
+   The user can enroll/re-enroll (`e`), finish with current hand(s) (`s`),
+   cancel re-enrollment (`c`), delete the profile (`d`), toggle debug (`x`),
+   or exit (`q`/`Esc`).
 4. During operation, the tracker detects up to two hands. Candidate matching
    classifies each detection into `confident_match`, `uncertain`, `no_match`,
    `ambiguous` (multiple plausible hands), or `invalid`.
 5. Control engages (`PRIVATE_ACTIVE`) only after **three consecutive**
    `confident_match` frames for a single unambiguous hand. While active with one
    detected hand, continuity tracks wrist travel (`<= 1.5x` max palm width) and
-   palm scale ratio (`[0.55, 1.85]`). If multiple hands appear while active, all
+   palm scale ratio (`[0.55, 1.85]`). Switching from one enrolled hand side to
+   the other triggers three-frame re-verification. If multiple hands appear,
+   all
    detections are re-evaluated and any ambiguity suspends control immediately.
 6. Whenever control is suspended, cursor smoothing, pinch edge states, and the
    fist-hold timer are reset. Upon resumption, `ClickEdgeDetector.seed_without_click`

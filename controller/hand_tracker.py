@@ -49,7 +49,11 @@ class HandTracker:
         return preview, [detection.landmarks for detection in detections]
 
     def process_detections_with_frame(self, frame: Any) -> Tuple[Any, List[HandDetection]]:
-        """Return each hand with separate landmarks and handedness metadata."""
+        """Return separate 21-point lists and anatomical sides for each hand.
+
+        MediaPipe's handedness convention assumes a mirrored selfie image, so
+        mirror before processing and keep its Left/Right labels unchanged.
+        """
         mirrored = self._cv2.flip(frame, 1)
         rgb = self._cv2.cvtColor(mirrored, self._cv2.COLOR_BGR2RGB)
         results = self._hands.process(rgb)

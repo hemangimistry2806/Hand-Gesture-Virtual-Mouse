@@ -16,13 +16,13 @@ from .hand_identity import (
     MATCH_UNCERTAIN,
     ThresholdPolicy,
     assess_enrollment_sample,
-    create_profile_from_features,
     evaluate_detection_match,
     handedness_eligible,
     is_enrollment_consistent,
-    match_score,
     resolve_threshold_policy,
     scaled_guide_box,
+    create_profile_from_hand_features,
+    profile_handednesses,
 )
 from .hand_tracker import HandDetection, HandTracker
 from .main import GestureController, WINDOW_NAME, _draw_status
@@ -108,6 +108,9 @@ class PrivateHandGate:
             ):
                 return False, None, None, "Wrong hand side ({})".format(label)
             return False, None, None, "Tracking/side confidence too low"
+
+        if self._side is not None and detection.handedness != self._side:
+            return False, None, None, "Hand side changed; re-verifying"
 
         try:
             center, width = _hand_center_and_width(detection)
@@ -197,7 +200,6 @@ class PrivateHandGate:
                         detection,
                         threshold,
                         uncertain_margin=uncertain_margin,
-                        score_fn=match_score,
                     )
                     for detection in detections
                 ]
@@ -243,7 +245,6 @@ class PrivateHandGate:
                 detection,
                 threshold,
                 uncertain_margin=uncertain_margin,
-                score_fn=match_score,
             )
             for detection in detections
         ]
@@ -366,7 +367,7 @@ def _draw_enrollment_guide(
     cv2_module: Any,
     frame: Any,
     feedback: str,
-    sample_count: int,
+    sample_counts: dict,
     has_backup: bool,
     accepted: bool,
 ) -> None:
@@ -397,11 +398,15 @@ def _draw_enrollment_guide(
         (0, 255, 0) if accepted else (0, 215, 255),
         1,
     )
-    controls = "E restart | C cancel | X debug | Q exit" if has_backup else "E restart | X debug | Q exit"
+    controls = (
+        "S save one/both | E restart | C cancel | Q exit"
+        if has_backup
+        else "S save one/both | E restart | Q exit"
+    )
     cv2_module.putText(
         frame,
-        "Enrollment: {} / {} valid samples | {}".format(
-            sample_count, config.MIN_ENROLLMENT_SAMPLES, controls
+        "L {}  R {} samples | {}".format(
+            sample_counts.get("Left", 0), sample_counts.get("Right", 0), controls
         ),
         (12, 456),
         cv2_module.FONT_HERSHEY_SIMPLEX,
@@ -526,6 +531,40 @@ def _load_initial_profile() -> Tuple[Optional[dict], str]:
         return None, "Corrupted profile detected - re-enrollment required"
 
 
+def _build_enrolled_profile(
+    collected_by_side: dict,
+    require_both: bool = False,
+    existing_profile: Optional[dict] = None,
+) -> Tuple[Optional[dict], str, Tuple[str, ...]]:
+    ready = {
+        side: list(samples)
+        for side, samples in collected_by_side.items()
+        if side in ("Left", "Right") and len(samples) >= config.MIN_ENROLLMENT_SAMPLES
+    }
+    if not ready:
+        return None, "Need at least {} valid samples from one hand".format(
+            config.MIN_ENROLLMENT_SAMPLES
+        ), ()
+    if require_both and len(ready) != 2:
+        return None, "Show your other hand, or press S to save this hand", ()
+    for side, samples in ready.items():
+        consistent, reason = is_enrollment_consistent(samples, side)
+        if not consistent:
+            return None, "{} hand: {}".format(side, reason), (side,)
+    # Re-enrolling from an existing profile adds a previously absent side or
+    # replaces only the side just scanned. Keep the other side's template.
+    combined = {}
+    if existing_profile is not None:
+        for side in profile_handednesses(existing_profile):
+            combined[side] = (
+                existing_profile["features"]
+                if side == existing_profile["handedness"]
+                else existing_profile["additional_hands"][side]
+            )
+    combined.update(ready)
+    return create_profile_from_hand_features(combined), "", ()
+
+
 def _reset_session_control(
     gate: PrivateHandGate,
     control: Optional[GestureController],
@@ -548,8 +587,7 @@ def run_private_session() -> int:
 
         enrolling = profile is None
         backup_profile: Optional[dict] = None
-        collected = []
-        enrolled_side: Optional[str] = None
+        collected_by_side = {"Left": [], "Right": []}
         frame_index = 0
         explicit_threshold = getattr(config, "PRIVATE_MATCH_THRESHOLD", None)
         controls_enabled = bool(config.PRIVATE_MODE_ENABLED)
@@ -581,6 +619,37 @@ def run_private_session() -> int:
         hand_loss_started_at: Optional[float] = None
         enrollment_success_until = 0.0
         cv2.namedWindow(WINDOW_NAME)
+
+        def save_enrollment(now: float, require_both: bool = False) -> bool:
+            nonlocal profile, threshold_policy, backup_profile, enrolling
+            nonlocal notice_text, hand_loss_started_at, enrollment_success_until
+            new_profile, reason, rejected_sides = _build_enrolled_profile(
+                collected_by_side,
+                require_both=require_both,
+                existing_profile=backup_profile,
+            )
+            if new_profile is None:
+                for side in rejected_sides:
+                    collected_by_side[side] = []
+                notice_text = reason
+                return False
+            hand_identity.save_profile(new_profile)
+            profile = new_profile
+            threshold_policy = resolve_threshold_policy(
+                profile, explicit_threshold=explicit_threshold
+            )
+            backup_profile = None
+            enrolling = False
+            notice_text = ""
+            hand_loss_started_at = None
+            enrollment_success_until = now + 3.0
+            _reset_session_control(gate, control, now)
+            print(
+                "Enrollment successful! Saved feature templates for {} hand(s); no images stored.".format(
+                    len(profile_handednesses(profile))
+                )
+            )
+            return True
 
         while True:
             frame_started_at = time.perf_counter()
@@ -631,7 +700,7 @@ def run_private_session() -> int:
                 gate.reset()
                 if control is not None:
                     control.reset_for_suspension(now)
-                feedback = notice_text or "Place one open hand inside the guide box"
+                feedback = notice_text or "Enroll either hand; the second hand is optional"
                 accepted_now = False
                 if len(detections) == 0:
                     feedback = notice_text or "No hand detected - place one open hand in box"
@@ -643,45 +712,28 @@ def run_private_session() -> int:
                         det.landmarks,
                         det.handedness,
                         det.handedness_score,
-                        expected_side=enrolled_side,
+                        expected_side=None,
                         frame_shape=getattr(preview, "shape", None),
                     )
                     if valid and feature_vector is not None:
                         notice_text = ""
+                        feedback = "{} hand: {}".format(det.handedness, feedback)
                         accepted_now = True
                         if frame_index % config.ENROLLMENT_FRAME_STRIDE == 0:
-                            if enrolled_side is None:
-                                enrolled_side = det.handedness
-                            collected.append(feature_vector)
+                            collected_by_side[det.handedness].append(feature_vector)
                 _draw_enrollment_guide(
                     cv2,
                     preview,
                     feedback,
-                    len(collected),
+                    {side: len(samples) for side, samples in collected_by_side.items()},
                     backup_profile is not None,
                     accepted_now,
                 )
-                if len(collected) >= config.MIN_ENROLLMENT_SAMPLES:
-                    consistent, reason = is_enrollment_consistent(collected, enrolled_side)
-                    if not consistent:
-                        collected = []
-                        enrolled_side = None
-                        notice_text = reason
-                    else:
-                        profile = create_profile_from_features(collected, enrolled_side)
-                        hand_identity.save_profile(profile)
-                        threshold_policy = resolve_threshold_policy(
-                            profile, explicit_threshold=explicit_threshold
-                        )
-                        backup_profile = None
-                        enrolling = False
-                        notice_text = ""
-                        hand_loss_started_at = None
-                        enrollment_success_until = now + 3.0
-                        _reset_session_control(gate, control, now)
-                        print(
-                            "Enrollment successful! Saved local hand feature profile (no images stored)."
-                        )
+                if all(
+                    len(collected_by_side[side]) >= config.MIN_ENROLLMENT_SAMPLES
+                    for side in ("Left", "Right")
+                ):
+                    save_enrollment(now, require_both=True)
             else:
                 if profile is not None and controls_enabled and threshold_policy is not None:
                     step = gate.evaluate(
@@ -752,7 +804,9 @@ def run_private_session() -> int:
                     1,
                 )
                 hint_text = (
-                    "Profile local | E re-enroll | D delete | X debug | Q exit"
+                    "Enrolled {} hand(s) | E add/re-enroll | D delete | X debug | Q exit".format(
+                        len(profile_handednesses(profile))
+                    )
                     if profile is not None
                     else "No profile | E enroll | X debug | Q exit"
                 )
@@ -788,12 +842,13 @@ def run_private_session() -> int:
                 key += ord("a") - ord("A")
             if key in (ord("q"), 27):
                 return 0
+            if key == ord("s") and enrolling:
+                save_enrollment(now)
             if key == ord("e"):
                 if not enrolling and profile is not None:
                     backup_profile = profile
                 enrolling = True
-                collected = []
-                enrolled_side = None
+                collected_by_side = {"Left": [], "Right": []}
                 frame_index = 0
                 notice_text = ""
                 hand_loss_started_at = None
@@ -803,8 +858,7 @@ def run_private_session() -> int:
                 profile = backup_profile
                 backup_profile = None
                 enrolling = False
-                collected = []
-                enrolled_side = None
+                collected_by_side = {"Left": [], "Right": []}
                 notice_text = ""
                 hand_loss_started_at = None
                 threshold_policy = resolve_threshold_policy(
@@ -817,8 +871,7 @@ def run_private_session() -> int:
                 backup_profile = None
                 threshold_policy = None
                 enrolling = True
-                collected = []
-                enrolled_side = None
+                collected_by_side = {"Left": [], "Right": []}
                 frame_index = 0
                 notice_text = "Profile deleted - enrollment required"
                 hand_loss_started_at = None

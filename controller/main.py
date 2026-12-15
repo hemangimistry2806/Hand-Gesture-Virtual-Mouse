@@ -110,10 +110,10 @@ class GestureController:
         if hasattr(self.cv2, "rectangle"):
             self.cv2.rectangle(
                 preview,
-                (config.FRAME_MARGIN, config.FRAME_MARGIN),
+                (config.PRIVATE_CONTROL_MARGIN, config.PRIVATE_CONTROL_MARGIN),
                 (
-                    config.CAMERA_WIDTH - config.FRAME_MARGIN,
-                    config.CAMERA_HEIGHT - config.FRAME_MARGIN,
+                    config.CAMERA_WIDTH - config.PRIVATE_CONTROL_MARGIN,
+                    config.CAMERA_HEIGHT - config.PRIVATE_CONTROL_MARGIN,
                 ),
                 (255, 0, 255),
                 2,
@@ -140,6 +140,7 @@ class GestureController:
             cursor_point[1],
             max(0, self.screen_width - 1),
             max(0, self.screen_height - 1),
+            frame_margin=config.PRIVATE_CONTROL_MARGIN,
         )
         emitted = self.smoothing.update(mapped_x, mapped_y)
         if emitted is not None:

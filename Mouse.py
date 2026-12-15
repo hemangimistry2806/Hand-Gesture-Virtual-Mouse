@@ -10,7 +10,7 @@ from controller.gesture_engine import ClickEdgeDetector, LandmarkError, is_fist 
 
 # --- OPTIMIZED SETTINGS FOR i5 LAPTOP ---
 W_CAM, H_CAM = 640, 480
-FRAME_R = 100
+FRAME_R = config.PUBLIC_CONTROL_MARGIN
 
 pyautogui.FAILSAFE = False 
 pyautogui.PAUSE = config.PYAUTOGUI_PAUSE_S

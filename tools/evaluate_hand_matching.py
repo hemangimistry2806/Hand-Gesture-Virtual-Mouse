@@ -17,8 +17,9 @@ if str(ROOT) not in sys.path:
 from controller import config
 from controller.hand_identity import (
     CALIBRATION_VERSION,
-    create_profile_from_features,
+    create_profile_from_hand_features,
     match_score_features,
+    profile_handednesses,
     save_calibration,
 )
 
@@ -154,13 +155,12 @@ def evaluate_records(
     ]
     if not enrollment:
         raise ValueError("no enrollment samples for the enrolled subject")
-    sides = {row["handedness"] for row in enrollment}
-    if len(sides) != 1:
-        raise ValueError("enrollment samples have inconsistent handedness")
-    enrolled_side = sides.pop()
-    profile = create_profile_from_features(
-        [row["features"] for row in enrollment], enrolled_side
-    )
+    enrollment_by_side = defaultdict(list)
+    for row in enrollment:
+        enrollment_by_side[row["handedness"]].append(row["features"])
+    profile = create_profile_from_hand_features(enrollment_by_side)
+    enrolled_side = profile["handedness"]
+    enrolled_sides = profile_handednesses(profile)
 
     scores: Dict[str, Dict[str, Any]] = {
         split: {"genuine": [], "impostor": defaultdict(list)}
@@ -173,11 +173,14 @@ def evaluate_records(
     for row in records:
         if row["split"] not in scores:
             continue
-        score = (
-            match_score_features(profile, row["features"])
-            if row["handedness"] == profile["handedness"]
-            else math.inf
-        )
+        try:
+            if row["handedness"] not in enrolled_sides:
+                raise ValueError("no enrollment template for this hand side")
+            score = match_score_features(
+                profile, row["features"], handedness=row["handedness"]
+            )
+        except ValueError:
+            score = math.inf
         if row["subject_id"] == enrolled_subject:
             scores[row["split"]]["genuine"].append(score)
         else:
@@ -242,6 +245,7 @@ def evaluate_records(
     return {
         "enrolled_subject": enrolled_subject,
         "enrolled_handedness": enrolled_side,
+        "enrolled_handednesses": list(enrolled_sides),
         "enrollment_samples": len(enrollment),
         "conditions_observed": conditions,
         "cross_split_duplicate_vectors": cross_split_duplicates,
@@ -306,7 +310,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "biometric_claim": False,
             "approved_for_private_control": True,
             "purpose": "accidental-interference-filter",
-            "handedness": report["enrolled_handedness"],
+            "handedness": (
+                report["enrolled_handedness"]
+                if len(report["enrolled_handednesses"]) == 1
+                else None
+            ),
             "threshold": float(report["development_threshold_candidate"]),
             "uncertain_margin": config.PROVISIONAL_UNCERTAIN_MARGIN,
             "validation_false_accept_rate": float(report["validation_false_accept_rate"]),

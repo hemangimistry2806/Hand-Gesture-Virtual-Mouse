@@ -155,33 +155,80 @@ def create_profile_from_features(
     return {"schema_version": FEATURE_VERSION, "handedness": handedness, "features": samples}
 
 
+def create_profile_from_hand_features(
+    samples_by_side: Dict[str, Iterable[Sequence[float]]]
+) -> Profile:
+    """Create one profile containing separate templates for either/both hands."""
+    if not isinstance(samples_by_side, dict) or not samples_by_side:
+        raise ValueError("at least one hand side must be enrolled")
+    normalized: Dict[str, List[List[float]]] = {}
+    for side, samples in samples_by_side.items():
+        single = create_profile_from_features(samples, side)
+        normalized[side] = single["features"]
+    primary_side = "Right" if "Right" in normalized else "Left"
+    profile = {
+        "schema_version": FEATURE_VERSION,
+        "handedness": primary_side,
+        "features": normalized.pop(primary_side),
+    }
+    if normalized:
+        profile["additional_hands"] = normalized
+    return profile
+
+
+def profile_handednesses(profile: Profile) -> Tuple[str, ...]:
+    validated = validate_profile(profile)
+    sides = [validated["handedness"]]
+    sides.extend(sorted(validated.get("additional_hands", {}).keys()))
+    return tuple(sides)
+
+
+def _profile_features(profile: Profile, handedness: Optional[str] = None) -> List[List[float]]:
+    validated = validate_profile(profile)
+    side = validated["handedness"] if handedness is None else handedness
+    if side == validated["handedness"]:
+        return validated["features"]
+    try:
+        return validated["additional_hands"][side]
+    except KeyError as exc:
+        raise ValueError("profile has no enrolled {} hand".format(side)) from exc
+
+
 def validate_profile(profile: Profile) -> Profile:
     if not isinstance(profile, dict) or profile.get("schema_version") != FEATURE_VERSION:
         raise ValueError("unsupported or malformed hand profile")
     if profile.get("handedness") not in ("Left", "Right"):
         raise ValueError("profile handedness must be Left or Right")
-    samples = profile.get("features")
-    if not isinstance(samples, list) or len(samples) < config.MIN_ENROLLMENT_SAMPLES:
-        raise ValueError("profile does not contain enough feature samples")
-    for sample in samples:
-        if (
-            not isinstance(sample, list)
-            or len(sample) != FEATURE_COUNT
-            or not all(
-                isinstance(value, (int, float))
-                and not isinstance(value, bool)
-                and math.isfinite(value)
-                for value in sample
-            )
-        ):
-            raise ValueError("profile contains an invalid feature vector")
+    side_samples = {profile["handedness"]: profile.get("features")}
+    additional = profile.get("additional_hands", {})
+    if not isinstance(additional, dict):
+        raise ValueError("additional hand templates must be an object")
+    if any(side not in ("Left", "Right") or side in side_samples for side in additional):
+        raise ValueError("additional hand sides must be unique Left/Right values")
+    side_samples.update(additional)
+    for side, samples in side_samples.items():
+        if not isinstance(samples, list) or len(samples) < config.MIN_ENROLLMENT_SAMPLES:
+            raise ValueError("profile does not contain enough {} hand samples".format(side))
+        for sample in samples:
+            if (
+                not isinstance(sample, list)
+                or len(sample) != FEATURE_COUNT
+                or not all(
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(value)
+                    for value in sample
+                )
+            ):
+                raise ValueError("profile contains an invalid feature vector")
     return profile
 
 
-def profile_center(profile: Profile) -> FeatureVector:
+def profile_center(profile: Profile, handedness: Optional[str] = None) -> FeatureVector:
     validated = validate_profile(profile)
+    samples = _profile_features(validated, handedness)
     return tuple(
-        float(median(sample[index] for sample in validated["features"]))
+        float(median(sample[index] for sample in samples))
         for index in range(FEATURE_COUNT)
     )
 
@@ -197,19 +244,23 @@ def feature_distance(left: Sequence[float], right: Sequence[float]) -> float:
     )
 
 
-def match_score(profile: Profile, landmarks: Landmarks) -> float:
+def match_score(
+    profile: Profile, landmarks: Landmarks, handedness: Optional[str] = None
+) -> float:
     """Return a score only; this function deliberately has no decision threshold."""
-    return match_score_features(profile, extract_features(landmarks))
+    return match_score_features(profile, extract_features(landmarks), handedness)
 
 
-def match_score_features(profile: Profile, features: Sequence[float]) -> float:
-    return feature_distance(profile_center(profile), features)
+def match_score_features(
+    profile: Profile, features: Sequence[float], handedness: Optional[str] = None
+) -> float:
+    return feature_distance(profile_center(profile, handedness), features)
 
 
 def handedness_eligible(profile: Profile, label: Optional[str], score: float) -> bool:
     """Use MediaPipe handedness only as a candidate-side filter."""
     return (
-        label == profile["handedness"]
+        label in profile_handednesses(profile)
         and math.isfinite(float(score))
         and float(score) >= config.HAND_SIDE_CONFIDENCE_MIN
     )
@@ -362,10 +413,14 @@ def assess_enrollment_sample(
 def profile_dispersion(profile: Profile) -> Tuple[float, float, float]:
     """Return (median, MAD, p90) feature distance of enrolled samples from profile center."""
     validated = validate_profile(profile)
-    center = profile_center(validated)
-    distances = sorted(
-        feature_distance(center, sample) for sample in validated["features"]
-    )
+    distances = []
+    for side in profile_handednesses(validated):
+        center = profile_center(validated, side)
+        distances.extend(
+            feature_distance(center, sample)
+            for sample in _profile_features(validated, side)
+        )
+    distances.sort()
     med = float(median(distances))
     mad = float(median(abs(distance - med) for distance in distances))
     p90_index = min(len(distances) - 1, int(0.9 * (len(distances) - 1)))
@@ -463,7 +518,10 @@ def resolve_threshold_policy(
     except (OSError, ValueError):
         calibration = None
 
-    if calibration is not None and calibration.get("handedness") in (None, profile["handedness"]):
+    if calibration is not None and calibration.get("handedness") in (
+        None,
+        *profile_handednesses(profile),
+    ):
         far = float(calibration["validation_false_accept_rate"])
         frr = float(calibration["validation_false_reject_rate"])
         return ThresholdPolicy(
@@ -547,7 +605,7 @@ def evaluate_detection_match(
             "Hand tracking/side confidence is too low",
         )
 
-    if label != profile["handedness"]:
+    if label not in profile_handednesses(profile):
         return MatchAssessment(
             MATCH_NONE,
             None,
@@ -556,7 +614,9 @@ def evaluate_detection_match(
             label,
             confidence,
             observation.palm_width,
-            "Wrong hand side ({}; enrolled {})".format(label, profile["handedness"]),
+            "Hand side {} is not enrolled (enrolled: {})".format(
+                label, ", ".join(profile_handednesses(profile))
+            ),
         )
 
     if (
@@ -578,7 +638,7 @@ def evaluate_detection_match(
         score = (
             float(score_fn(profile, detection.landmarks))
             if score_fn is not None
-            else match_score_features(profile, observation.features)
+            else match_score_features(profile, observation.features, handedness=label)
         )
     except (LandmarkError, ValueError) as exc:
         return MatchAssessment(

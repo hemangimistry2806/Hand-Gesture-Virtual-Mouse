@@ -9,12 +9,15 @@ from controller import config
 from controller.hand_identity import (
     FEATURE_COUNT,
     create_profile,
+    create_profile_from_hand_features,
     delete_profile,
     extract_features,
     feature_distance,
     handedness_eligible,
     load_profile,
     match_score,
+    match_score_features,
+    profile_handednesses,
     save_profile,
 )
 
@@ -193,6 +196,24 @@ def test_evaluate_detection_match_distinguishes_confident_uncertain_none_and_inv
         profile, HandDetection([], "Right", 0.95), threshold, margin
     )
     assert res_invalid.decision == MATCH_INVALID
+
+
+def test_profile_can_enroll_and_match_left_and_right_hand_templates():
+    features = extract_features(synthetic_hand())
+    left_features = [list(features) for _ in range(config.MIN_ENROLLMENT_SAMPLES)]
+    right_features = [
+        [value + (0.05 if index == 0 else 0.0) for index, value in enumerate(features)]
+        for _ in range(config.MIN_ENROLLMENT_SAMPLES)
+    ]
+    profile = create_profile_from_hand_features(
+        {"Left": left_features, "Right": right_features}
+    )
+
+    assert profile_handednesses(profile) == ("Right", "Left")
+    assert match_score_features(profile, features, handedness="Left") == 0.0
+    assert match_score_features(profile, right_features[0], handedness="Right") == 0.0
+    assert handedness_eligible(profile, "Left", 0.95)
+    assert handedness_eligible(profile, "Right", 0.95)
 
 
 def test_threshold_policy_and_calibration_refuse_biometric_claims(tmp_path):

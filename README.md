@@ -3,10 +3,11 @@
 SecureSight is a locally run, webcam-based virtual mouse with two modes:
 
 - **Public** launches the current branch's `Mouse.py` in a separate Python
-  process. That file already includes the committed cursor and pinch updates
-  from `e78b1ae`; this Private-mode work does not modify it.
-- **Private** enrolls one hand locally from quality-checked webcam observations
-  and gates cursor movement and clicks behind a hand-matching continuity gate.
+  process. Its camera control guide now uses a 30 px margin for a larger active
+  area and maps that area across the desktop.
+- **Private** can enroll either or both hands from quality-checked webcam
+  observations and gates cursor movement and clicks behind a hand-matching
+  continuity gate.
   When no multi-participant calibration report exists, Private mode runs with a
   **provisional, unvalidated** threshold bounded by enrollment dispersion and
   displays an explicit unvalidated-filter notice in the preview and debug overlay.
@@ -30,19 +31,24 @@ Choose `1` (`public`), `2` (`private`), or `q` (`exit`).
 - **Public mode** starts the repository's current `Mouse.py` as a subprocess.
 - **Private mode** opens the webcam preview and begins enrollment if no valid
   profile exists (missing or corrupted profiles trigger enrollment cleanly):
-  - Place one open palm inside the on-screen guide box and slowly vary tilt and
-    distance while keeping the palm facing the camera.
-  - At least 30 valid quality-checked samples are collected (`cursor is inactive`
-    throughout enrollment). Only derived numeric ratios and the MediaPipe
-    `Left`/`Right` side label are stored at `.securesight/hand_profile.json`;
-    no webcam images are saved.
+  - Place one open palm inside the guide; keep it facing the camera and slowly
+    vary tilt and distance. The preview identifies whether MediaPipe sees the
+    subject's Left or Right hand.
+  - Collect 30 quality-checked samples for one hand, then press `s` to finish
+    or show the other hand and collect 30 samples for that side. Enrollment
+    saves automatically when both sides are ready. When adding a hand with `e`,
+    the existing side is kept; a newly scanned side is added, while re-scanning
+    an enrolled side replaces that side's template. The cursor stays
+    inactive while enrolling. Only numeric features and anatomical hand-side
+    labels are stored; no webcam images are saved.
   - Once enrolled, 3 consecutive confident matches activate Private mouse control.
   - Missing hand, uncertain match, multiple ambiguous hands, low tracking
     confidence, or frame gaps immediately suspend mouse actions, reset gesture
     state, and require 3 consecutive valid matches before control resumes (with
     stale pinches suppressed on re-entry).
   - Keys in Private mode: `e` enroll/re-enroll, `c` cancel re-enrollment (when a
-    prior profile exists), `d` delete saved profile, `x` toggle debug overlay,
+    prior profile exists), `s` finish enrollment with the collected hand(s),
+    `d` delete saved profile, `x` toggle debug overlay,
     `q` or `Esc` (or 2-second fist hold) exit.
 
 The profile folder and internal validation captures are excluded by

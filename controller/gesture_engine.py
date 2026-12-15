@@ -91,18 +91,24 @@ def map_to_screen(
     control_y: float,
     screen_width: int,
     screen_height: int,
+    frame_margin: Optional[int] = None,
 ) -> Tuple[float, float]:
-    """Return clamped float screen coordinates, as ``np.interp`` does."""
+    """Map camera coordinates to the screen, clamped like ``np.interp``.
+
+    ``frame_margin`` defaults to the original baseline margin. Private mode may
+    pass a wider control region without changing the frozen baseline mapping.
+    """
+    margin = config.FRAME_MARGIN if frame_margin is None else int(frame_margin)
     x = _interp_clamped(
         control_x,
-        config.FRAME_MARGIN,
-        config.CAMERA_WIDTH - config.FRAME_MARGIN,
+        margin,
+        config.CAMERA_WIDTH - margin,
         screen_width,
     )
     y = _interp_clamped(
         control_y,
-        config.FRAME_MARGIN,
-        config.CAMERA_HEIGHT - config.FRAME_MARGIN,
+        margin,
+        config.CAMERA_HEIGHT - margin,
         screen_height,
     )
     return x, y
