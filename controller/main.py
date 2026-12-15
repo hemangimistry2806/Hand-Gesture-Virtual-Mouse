@@ -59,6 +59,29 @@ class GestureController:
         self.fist_timer.update(False, False, now)
         self.click_edges.reset()
 
+    def reset_for_suspension(self, now: float) -> None:
+        """Clear all gesture, pinch, fist, and smoothing state on control suspension."""
+        self.reset_smoothing()
+        self._reset_absent_hand(now)
+        self._debug_snapshot = None
+
+    def sync_pinch_on_resume(self, landmarks: Sequence[Sequence[float]]) -> None:
+        """Seed pinch state on resume so a held pinch cannot trigger a stale click."""
+        try:
+            points = validate_landmarks(landmarks)
+        except LandmarkError:
+            self.click_edges.reset()
+            return
+        thumb = points[4]
+        left_distance = math.hypot(points[8][0] - thumb[0], points[8][1] - thumb[1])
+        right_distance = math.hypot(points[12][0] - thumb[0], points[12][1] - thumb[1])
+        palm_width = math.hypot(
+            points[5][0] - points[17][0], points[5][1] - points[17][1]
+        )
+        self.click_edges.seed_without_click(
+            left_distance, right_distance, palm_width=palm_width
+        )
+
     def process_frame(self, frame: Any, now: float) -> Tuple[Any, bool]:
         """Return preview and whether the two-second fist exit was reached."""
         preview, hands = self.tracker.process_with_frame(frame)
@@ -83,6 +106,18 @@ class GestureController:
 
         for _, (x, y) in points.items():
             self.cv2.circle(preview, (x, y), 3, (0, 255, 0), -1)
+
+        if hasattr(self.cv2, "rectangle"):
+            self.cv2.rectangle(
+                preview,
+                (config.FRAME_MARGIN, config.FRAME_MARGIN),
+                (
+                    config.CAMERA_WIDTH - config.FRAME_MARGIN,
+                    config.CAMERA_HEIGHT - config.FRAME_MARGIN,
+                ),
+                (255, 0, 255),
+                2,
+            )
 
         elapsed = self.fist_timer.update(True, fist, now)
         if fist:
@@ -122,6 +157,12 @@ class GestureController:
         )
         if self.debug_overlay:
             self._set_debug_snapshot(points, fist, left_distance, right_distance)
+        if palm_width > 0:
+            pinch_limit = palm_width * config.CLICK_PINCH_ACTIVATION_PALM_RATIO
+            if left_distance < pinch_limit:
+                self.cv2.circle(preview, tuple(int(v) for v in points[8]), 12, (0, 255, 0), -1)
+            if right_distance < pinch_limit:
+                self.cv2.circle(preview, tuple(int(v) for v in points[12]), 12, (0, 0, 255), -1)
         if left_click:
             self.mouse.click("left")
         elif right_click:
@@ -191,7 +232,9 @@ class GestureController:
             return "armed"
         return "suppressed"
 
-    def draw_debug_overlay(self, frame: Any, fps: float, frame_ms: float) -> None:
+    def draw_debug_overlay(
+        self, frame: Any, fps: float, frame_ms: float, start_y: int = 50
+    ) -> None:
         if not self.debug_overlay or self._debug_snapshot is None:
             return
         lines = self._debug_snapshot + (
@@ -201,9 +244,9 @@ class GestureController:
             self.cv2.putText(
                 frame,
                 line,
-                (8, 50 + index * 22),
+                (8, start_y + index * 20),
                 self.cv2.FONT_HERSHEY_SIMPLEX,
-                0.43,
+                0.42,
                 (0, 255, 255),
                 1,
             )
@@ -222,18 +265,18 @@ def _draw_status(cv2_module: Any, frame: Any, mode: str, fps: float) -> None:
 
 
 def choose_mode(input_fn=None, output_fn=print) -> str:
-    """Prompt for the only two product modes or application quit."""
+    """Prompt for the only two product modes or application exit."""
     reader = input if input_fn is None else input_fn
     while True:
-        output_fn("SecureSight: 1 = Public   2 = Private   q = quit")
+        output_fn("SecureSight: 1 = Public   2 = Private   q = Exit")
         choice = reader("Choose mode: ").strip().lower()
         if choice in ("1", "public"):
             return "public"
         if choice in ("2", "private"):
             return "private"
-        if choice in ("q", "quit"):
+        if choice in ("q", "quit", "exit"):
             return "quit"
-        output_fn("Choose Public, Private, or quit.")
+        output_fn("Choose Public, Private, or Exit.")
 
 
 def launch_original_mouse(root: Optional[Path] = None, runner=None) -> int:

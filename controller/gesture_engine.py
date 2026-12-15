@@ -276,6 +276,31 @@ class ClickEdgeDetector:
         self._active = {"left": False, "right": False}
         self._armed = {"left": True, "right": True}
 
+    @staticmethod
+    def _thresholds(palm_width: Optional[float] = None) -> Tuple[float, float]:
+        activation_threshold = config.CLICK_THRESHOLD
+        release_threshold = config.CLICK_RELEASE_THRESHOLD
+        if palm_width is not None and math.isfinite(float(palm_width)) and palm_width > 0:
+            activation_threshold = palm_width * config.CLICK_PINCH_ACTIVATION_PALM_RATIO
+            release_threshold = palm_width * config.CLICK_PINCH_RELEASE_PALM_RATIO
+        return activation_threshold, release_threshold
+
+    def seed_without_click(
+        self,
+        left_distance: float,
+        right_distance: float,
+        palm_width: Optional[float] = None,
+    ) -> None:
+        """Synchronize active pinch state on resume without emitting a click."""
+        activation_threshold, _ = self._thresholds(palm_width)
+        for button, distance in (("left", left_distance), ("right", right_distance)):
+            if distance < activation_threshold:
+                self._active[button] = True
+                self._armed[button] = False
+            else:
+                self._active[button] = False
+                self._armed[button] = True
+
     def update(
         self,
         left_distance: float,
@@ -283,11 +308,7 @@ class ClickEdgeDetector:
         palm_width: Optional[float] = None,
     ) -> Tuple[bool, bool]:
         """Return ``(left_click, right_click)`` events for this frame only."""
-        activation_threshold = config.CLICK_THRESHOLD
-        release_threshold = config.CLICK_RELEASE_THRESHOLD
-        if palm_width is not None and math.isfinite(float(palm_width)) and palm_width > 0:
-            activation_threshold = palm_width * config.CLICK_PINCH_ACTIVATION_PALM_RATIO
-            release_threshold = palm_width * config.CLICK_PINCH_RELEASE_PALM_RATIO
+        activation_threshold, release_threshold = self._thresholds(palm_width)
 
         distances = {"left": left_distance, "right": right_distance}
         newly_pressed = {"left": False, "right": False}

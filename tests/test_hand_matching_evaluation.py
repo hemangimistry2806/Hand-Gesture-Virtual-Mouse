@@ -42,3 +42,63 @@ def test_evaluator_requires_three_impostor_people_per_split():
     records.extend(row("owner", split, vector) for split in ("development", "validation"))
     with pytest.raises(ValueError, match="three impostor"):
         evaluate_records(records, "owner")
+
+
+def test_threshold_selector_does_not_silently_ignore_impossible_far_limit():
+    from tools.evaluate_hand_matching import _select_threshold
+
+    with pytest.raises(ValueError, match="no development threshold"):
+        _select_threshold([0.0, 0.0], [0.0, 0.0], max_dev_far=0.0)
+    with pytest.raises(ValueError, match="max_dev_far"):
+        _select_threshold([0.0], [1.0], max_dev_far=1.1)
+
+
+def test_evaluator_reports_score_distributions_limitations_and_leakage(tmp_path):
+    import json
+    from tools.evaluate_hand_matching import main as eval_main
+
+    owner = extract_features(synthetic_hand())
+    records = [row("owner", "enrollment", owner) for _ in range(30)]
+    for split in ("development", "validation"):
+        # Distinct genuine perturbation across dev and val
+        delta = 0.01 if split == "development" else 0.02
+        records.append(row("owner", split, [v + delta for v in owner]))
+        for index in range(3):
+            impostor = [value + 0.3 + index * 0.1 + delta for value in owner]
+            records.append(row("person-{}".format(index), split, impostor))
+
+    report = evaluate_records(records, "owner")
+    assert report["cross_split_duplicate_vectors"] == 0
+    assert report["validation_genuine"]["p90"] is not None
+    assert report["validation_impostor"]["p10"] is not None
+    assert len(report["validation_impostor_by_subject"]) == 3
+    assert any("biometric" in note.lower() for note in report["limitations"])
+
+    dataset = tmp_path / "val.jsonl"
+    dataset.write_text(
+        "\n".join(json.dumps(item) for item in records) + "\n", encoding="utf-8"
+    )
+    cal_file = tmp_path / "cal.json"
+
+    # Without --confirm-real-data, calibration export is refused
+    with pytest.raises(SystemExit):
+        eval_main([str(dataset), "--enrolled-subject", "owner", "--write-calibration", str(cal_file)])
+    assert not cal_file.exists()
+
+    # With --confirm-real-data and no leakage, calibration file is written safely
+    assert (
+        eval_main(
+            [
+                str(dataset),
+                "--enrolled-subject",
+                "owner",
+                "--write-calibration",
+                str(cal_file),
+                "--confirm-real-data",
+            ]
+        )
+        == 0
+    )
+    saved = json.loads(cal_file.read_text(encoding="utf-8"))
+    assert saved["biometric_claim"] is False
+    assert saved["approved_for_private_control"] is True

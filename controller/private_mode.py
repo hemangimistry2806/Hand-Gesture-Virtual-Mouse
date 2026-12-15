@@ -1,18 +1,28 @@
-"""Fail-closed Private hand gate and local enrollment capture workflow."""
+"""Fail-closed Private hand gate, local enrollment capture, and mouse control."""
 
 import math
 import time
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import config
 from .camera import Camera, CameraFailure
-from .gesture_engine import FistHoldTimer, LandmarkError, validate_landmarks
+from .gesture_engine import LandmarkError, validate_landmarks
+from . import hand_identity
 from .hand_identity import (
+    MATCH_AMBIGUOUS,
+    MATCH_CONFIDENT,
+    MATCH_INVALID,
+    MATCH_NONE,
+    MATCH_UNCERTAIN,
+    ThresholdPolicy,
+    assess_enrollment_sample,
     create_profile_from_features,
-    extract_features,
+    evaluate_detection_match,
     handedness_eligible,
+    is_enrollment_consistent,
     match_score,
-    save_profile,
+    resolve_threshold_policy,
+    scaled_guide_box,
 )
 from .hand_tracker import HandDetection, HandTracker
 from .main import GestureController, WINDOW_NAME, _draw_status
@@ -21,6 +31,18 @@ from .mouse_executor import MouseExecutionError, MouseExecutor
 PRIVATE_RECOVERY_FRAMES = 3
 # Starting continuity bound only; must be checked with real camera movement.
 CONTINUITY_MAX_PALM_WIDTHS_PER_FRAME = 1.5
+
+
+class GateStepResult(NamedTuple):
+    selected: Optional[HandDetection]
+    gate_state: str
+    decision: str
+    score: Optional[float]
+    tracking_confidence: float
+    detected_hands: int
+    streak: int
+    reason: str
+    mouse_allowed: bool
 
 
 def _hand_center_and_width(detection: HandDetection) -> Tuple[Tuple[float, float], float]:
@@ -37,9 +59,9 @@ def _hand_center_and_width(detection: HandDetection) -> Tuple[Tuple[float, float
 class PrivateHandGate:
     """Verify on entry/reacquisition, then follow the unique nearby hand.
 
-    Candidate matching remains disabled in the application until measured
-    validation selects a threshold. Continuity uses handedness and wrist
-    proximity; ambiguous or broken continuity suspends control.
+    Ambiguous multiple hands, uncertain matches, low tracking confidence, or
+    broken continuity suspend mouse control immediately and require consecutive
+    confident matches before control resumes.
     """
 
     def __init__(self, recovery_frames: int = PRIVATE_RECOVERY_FRAMES) -> None:
@@ -61,133 +83,479 @@ class PrivateHandGate:
     def tracking(self) -> bool:
         return self._tracking
 
+    @property
+    def streak(self) -> int:
+        return self._streak
+
     def _remember(self, detection: HandDetection) -> None:
         center, width = _hand_center_and_width(detection)
         self._center = center
         self._palm_width = width
         self._side = detection.handedness
 
-    def _verified_candidates(
+    def _continuity_matches(
+        self, profile: dict, detection: HandDetection
+    ) -> Tuple[bool, Optional[Tuple[float, float]], Optional[float], str]:
+        if not handedness_eligible(
+            profile, detection.handedness, detection.handedness_score
+        ):
+            label = detection.handedness
+            conf = float(detection.handedness_score)
+            if (
+                label in ("Left", "Right")
+                and math.isfinite(conf)
+                and conf >= config.HAND_SIDE_CONFIDENCE_MIN
+            ):
+                return False, None, None, "Wrong hand side ({})".format(label)
+            return False, None, None, "Tracking/side confidence too low"
+
+        try:
+            center, width = _hand_center_and_width(detection)
+        except LandmarkError:
+            return False, None, None, "Invalid hand landmarks"
+
+        if width < config.MIN_MATCH_PALM_WIDTH_PX:
+            return False, None, None, "Hand too small or distant"
+
+        assert self._center is not None and self._palm_width is not None
+        travel = math.hypot(center[0] - self._center[0], center[1] - self._center[1])
+        limit = CONTINUITY_MAX_PALM_WIDTHS_PER_FRAME * max(width, self._palm_width)
+        scale_ratio = width / self._palm_width
+        if travel > limit:
+            return False, None, None, "Hand position jumped; re-verifying"
+        if (
+            scale_ratio < config.CONTINUITY_MIN_SCALE_RATIO
+            or scale_ratio > config.CONTINUITY_MAX_SCALE_RATIO
+        ):
+            return False, None, None, "Hand distance jumped; re-verifying"
+        return True, center, width, "Continuity valid"
+
+    @staticmethod
+    def _is_ambiguous_candidate(assessment: Any) -> bool:
+        if assessment.decision in (MATCH_CONFIDENT, MATCH_UNCERTAIN):
+            return True
+        return (
+            assessment.decision == MATCH_NONE
+            and assessment.score is not None
+            and assessment.score
+            <= assessment.uncertain_threshold + config.PROVISIONAL_MULTI_HAND_MARGIN
+        )
+
+    def evaluate(
         self,
         profile: dict,
         detections: Sequence[HandDetection],
         threshold: float,
-    ) -> List[HandDetection]:
-        matches = []
-        for detection in detections:
-            if not handedness_eligible(
-                profile, detection.handedness, detection.handedness_score
-            ):
-                continue
+        uncertain_margin: float = 0.0,
+    ) -> GateStepResult:
+        """Evaluate all detected hands and return gate state and match details."""
+        if not math.isfinite(float(threshold)) or threshold < 0:
+            self.reset()
+            return GateStepResult(
+                None, "SUSPENDED", MATCH_INVALID, None, 0.0, len(detections), 0, "Invalid match threshold", False
+            )
+
+        detected_hands = len(detections)
+        if detected_hands == 0:
+            self.reset()
+            return GateStepResult(
+                None, "SUSPENDED", MATCH_INVALID, None, 0.0, 0, 0, "Enrolled hand not detected", False
+            )
+
+        if self._tracking and self._center is not None and self._palm_width is not None:
+            if detected_hands == 1:
+                detection = detections[0]
+                ok, center, width, reason = self._continuity_matches(profile, detection)
+                if ok and center is not None and width is not None:
+                    self._center, self._palm_width = center, width
+                    self._side = detection.handedness
+                    return GateStepResult(
+                        detection,
+                        "ACTIVE",
+                        MATCH_CONFIDENT,
+                        None,
+                        float(detection.handedness_score),
+                        1,
+                        0,
+                        "Tracking enrolled hand",
+                        True,
+                    )
+                self.reset()
+                if reason.startswith("Wrong hand"):
+                    return GateStepResult(
+                        None, "SUSPENDED", MATCH_NONE, None, float(detection.handedness_score), 1, 0, reason, False
+                    )
+                if "confidence" in reason.lower():
+                    return GateStepResult(
+                        None, "SUSPENDED", MATCH_UNCERTAIN, None, float(detection.handedness_score), 1, 0, reason, False
+                    )
+                # Fall through to full verification if position/scale jumped.
+            else:
+                assessments = [
+                    evaluate_detection_match(
+                        profile,
+                        detection,
+                        threshold,
+                        uncertain_margin=uncertain_margin,
+                        score_fn=match_score,
+                    )
+                    for detection in detections
+                ]
+                ambiguous_indices = [
+                    index
+                    for index, assessment in enumerate(assessments)
+                    if self._is_ambiguous_candidate(assessment)
+                ]
+                if len(ambiguous_indices) == 1 and assessments[ambiguous_indices[0]].decision == MATCH_CONFIDENT:
+                    idx = ambiguous_indices[0]
+                    detection = detections[idx]
+                    ok, center, width, _ = self._continuity_matches(profile, detection)
+                    if ok and center is not None and width is not None:
+                        self._center, self._palm_width = center, width
+                        self._side = detection.handedness
+                        return GateStepResult(
+                            detection,
+                            "ACTIVE",
+                            MATCH_CONFIDENT,
+                            assessments[idx].score,
+                            assessments[idx].handedness_score,
+                            detected_hands,
+                            0,
+                            "Tracking enrolled hand (ignored unrelated hand)",
+                            True,
+                        )
+                self.reset()
+                return GateStepResult(
+                    None,
+                    "SUSPENDED",
+                    MATCH_AMBIGUOUS,
+                    assessments[0].score,
+                    assessments[0].handedness_score,
+                    detected_hands,
+                    0,
+                    "Multiple hands detected - suspended for verification",
+                    False,
+                )
+
+        assessments = [
+            evaluate_detection_match(
+                profile,
+                detection,
+                threshold,
+                uncertain_margin=uncertain_margin,
+                score_fn=match_score,
+            )
+            for detection in detections
+        ]
+
+        if detected_hands > 1:
+            ambiguous_candidates = [
+                assessment
+                for assessment in assessments
+                if self._is_ambiguous_candidate(assessment)
+            ]
+            if len(ambiguous_candidates) > 1:
+                self._streak = 0
+                best_score = min(
+                    (a.score for a in ambiguous_candidates if a.score is not None),
+                    default=None,
+                )
+                best_conf = max(a.handedness_score for a in ambiguous_candidates)
+                return GateStepResult(
+                    None,
+                    "SUSPENDED",
+                    MATCH_AMBIGUOUS,
+                    best_score,
+                    best_conf,
+                    detected_hands,
+                    0,
+                    "Multiple hands detected - cannot uniquely identify enrolled hand",
+                    False,
+                )
+
+        confident = [
+            (detections[index], assessments[index])
+            for index in range(detected_hands)
+            if assessments[index].decision == MATCH_CONFIDENT
+        ]
+        if len(confident) == 1:
+            detection, assessment = confident[0]
+            self._streak += 1
+            if self._streak < self.recovery_frames:
+                return GateStepResult(
+                    None,
+                    "VERIFYING",
+                    MATCH_CONFIDENT,
+                    assessment.score,
+                    assessment.handedness_score,
+                    detected_hands,
+                    self._streak,
+                    "Verifying enrolled hand ({}/{})".format(
+                        self._streak, self.recovery_frames
+                    ),
+                    False,
+                )
             try:
-                if match_score(profile, detection.landmarks) <= threshold:
-                    matches.append(detection)
-            except (LandmarkError, ValueError):
-                continue
-        return matches
+                self._remember(detection)
+            except LandmarkError:
+                self.reset()
+                return GateStepResult(
+                    None,
+                    "SUSPENDED",
+                    MATCH_INVALID,
+                    assessment.score,
+                    assessment.handedness_score,
+                    detected_hands,
+                    0,
+                    "Invalid hand landmarks",
+                    False,
+                )
+            self._tracking = True
+            self._streak = 0
+            return GateStepResult(
+                detection,
+                "ACTIVE",
+                MATCH_CONFIDENT,
+                assessment.score,
+                assessment.handedness_score,
+                detected_hands,
+                self.recovery_frames,
+                "Enrolled hand verified",
+                True,
+            )
+
+        self._streak = 0
+        priority = {
+            MATCH_UNCERTAIN: 0,
+            MATCH_NONE: 1,
+            MATCH_INVALID: 2,
+        }
+        primary = min(
+            assessments,
+            key=lambda a: (
+                priority.get(a.decision, 3),
+                a.score if a.score is not None else float("inf"),
+            ),
+        )
+        return GateStepResult(
+            None,
+            "SUSPENDED",
+            primary.decision,
+            primary.score,
+            primary.handedness_score,
+            detected_hands,
+            0,
+            primary.reason,
+            False,
+        )
 
     def update(
         self,
         profile: dict,
         detections: Sequence[HandDetection],
         threshold: float,
+        uncertain_margin: float = 0.0,
     ) -> Optional[HandDetection]:
         """Return a control hand only when unique verification/recovery passes."""
-        if not math.isfinite(float(threshold)) or threshold < 0:
-            self.reset()
-            return None
-
-        if self._tracking and self._center is not None and self._palm_width is not None:
-            nearby = []
-            for detection in detections:
-                if not handedness_eligible(
-                    profile, detection.handedness, detection.handedness_score
-                ):
-                    continue
-                try:
-                    center, width = _hand_center_and_width(detection)
-                except LandmarkError:
-                    continue
-                travel = math.hypot(center[0] - self._center[0], center[1] - self._center[1])
-                limit = CONTINUITY_MAX_PALM_WIDTHS_PER_FRAME * max(width, self._palm_width)
-                if travel <= limit:
-                    nearby.append((detection, center, width))
-            if len(nearby) == 1:
-                detection, center, width = nearby[0]
-                self._center, self._palm_width = center, width
-                self._side = detection.handedness
-                return detection
-            self._tracking = False
-            self._streak = 0
-            self._center = None
-            self._palm_width = None
-            self._side = None
-
-        matches = self._verified_candidates(profile, detections, threshold)
-        if len(matches) != 1:
-            self._streak = 0
-            return None
-        self._streak += 1
-        if self._streak < self.recovery_frames:
-            return None
-        detection = matches[0]
-        try:
-            self._remember(detection)
-        except LandmarkError:
-            self.reset()
-            return None
-        self._tracking = True
-        self._streak = 0
-        return detection
+        return self.evaluate(
+            profile, detections, threshold, uncertain_margin=uncertain_margin
+        ).selected
 
 
-def _draw_enrollment_guide(cv2_module: Any, frame: Any) -> None:
-    cv2_module.rectangle(frame, (190, 70), (450, 420), (0, 255, 255), 2)
+def _draw_enrollment_guide(
+    cv2_module: Any,
+    frame: Any,
+    feedback: str,
+    sample_count: int,
+    has_backup: bool,
+    accepted: bool,
+) -> None:
+    if hasattr(cv2_module, "rectangle"):
+        shape = getattr(frame, "shape", None)
+        if shape is not None and len(shape) >= 2:
+            x1, y1, x2, y2 = (int(round(v)) for v in scaled_guide_box(shape))
+        else:
+            x1, y1, x2, y2 = config.ENROLLMENT_GUIDE_BOX
+        box_color = (0, 255, 0) if accepted else (0, 255, 255)
+        cv2_module.rectangle(frame, (x1, y1), (x2, y2), box_color, 2)
+
     cv2_module.putText(
         frame,
-        "ENROLLMENT ONLY - cursor is not active yet",
-        (12, 45),
+        "ENROLLMENT ONLY - cursor is inactive",
+        (12, 50),
         cv2_module.FONT_HERSHEY_SIMPLEX,
-        0.55,
+        0.52,
         (0, 255, 255),
         2,
     )
     cv2_module.putText(
         frame,
-        "Open hand in box; slowly rotate and change distance",
-        (12, 68),
+        feedback,
+        (12, 74),
         cv2_module.FONT_HERSHEY_SIMPLEX,
-        0.5,
+        0.48,
+        (0, 255, 0) if accepted else (0, 215, 255),
+        1,
+    )
+    controls = "E restart | C cancel | X debug | Q exit" if has_backup else "E restart | X debug | Q exit"
+    cv2_module.putText(
+        frame,
+        "Enrollment: {} / {} valid samples | {}".format(
+            sample_count, config.MIN_ENROLLMENT_SAMPLES, controls
+        ),
+        (12, 456),
+        cv2_module.FONT_HERSHEY_SIMPLEX,
+        0.46,
         (0, 255, 255),
         1,
     )
 
 
+def _draw_private_debug_overlay(
+    cv2_module: Any,
+    frame: Any,
+    step: Optional[GateStepResult],
+    policy: Optional[ThresholdPolicy],
+    enrolling: bool,
+    detected_hands: int,
+    fps: float,
+    frame_ms: float,
+    control: Optional[GestureController],
+) -> None:
+    if enrolling or step is None:
+        lines = (
+            "Debug | Gate: ENROLLING | Mouse: SUSPENDED | Hands: {}".format(detected_hands),
+            "Filter: Enrollment capture (no mouse actions)",
+            "FPS: {:.1f} | frame: {:.2f} ms".format(fps, frame_ms),
+        )
+    else:
+        score_text = "n/a" if step.score is None else "{:.3f}".format(step.score)
+        thr_text = (
+            "n/a"
+            if policy is None
+            else "{:.3f} (unc <={:.3f})".format(
+                policy.accept_threshold,
+                policy.accept_threshold + policy.uncertain_margin,
+            )
+        )
+        policy_tag = (
+            "Calibrated"
+            if policy is not None and policy.validated
+            else "Provisional (unvalidated)"
+        )
+        lines = (
+            "Gate: {} | Mouse: {} | Hands: {} | Streak: {}/{}".format(
+                step.gate_state,
+                "ACTIVE" if step.mouse_allowed else "SUSPENDED",
+                step.detected_hands,
+                step.streak,
+                PRIVATE_RECOVERY_FRAMES,
+            ),
+            "Decision: {} | Score: {} | Thr: {}".format(
+                step.decision, score_text, thr_text
+            ),
+            "Track conf: {:.2f} | Filter: {}".format(
+                step.tracking_confidence, policy_tag
+            ),
+            "Reason: {}".format(step.reason),
+        )
+
+    for index, line in enumerate(lines):
+        cv2_module.putText(
+            frame,
+            line,
+            (8, 96 + index * 19),
+            cv2_module.FONT_HERSHEY_SIMPLEX,
+            0.42,
+            (255, 255, 0),
+            1,
+        )
+
+    if control is not None and step is not None and step.mouse_allowed:
+        control.draw_debug_overlay(
+            frame, fps, frame_ms, start_y=96 + len(lines) * 19
+        )
+
+
+def _format_tracking_status(
+    step: GateStepResult,
+    policy: ThresholdPolicy,
+    now: float,
+    enrollment_success_until: float,
+) -> Tuple[str, Tuple[int, int, int]]:
+    if step.gate_state == "ACTIVE" and step.mouse_allowed:
+        tag = "calibrated" if policy.validated else "provisional filter"
+        return "Private control active ({})".format(tag), (0, 255, 0)
+
+    if now < enrollment_success_until and step.detected_hands == 0:
+        return "Enrollment successful! Show enrolled hand to activate", (0, 255, 0)
+
+    if step.gate_state == "VERIFYING":
+        return (
+            "Waiting for enrolled hand ({}/{})".format(
+                step.streak, PRIVATE_RECOVERY_FRAMES
+            ),
+            (0, 255, 255),
+        )
+
+    if step.decision == MATCH_AMBIGUOUS:
+        return "Private control suspended: multiple hands detected", (0, 0, 255)
+    if step.decision == MATCH_UNCERTAIN:
+        return "Private control suspended: matching uncertain", (0, 165, 255)
+    if step.detected_hands == 0:
+        return "Waiting for enrolled hand (control suspended)", (0, 215, 255)
+    return "Private control suspended: {}".format(step.reason), (0, 0, 255)
+
+
+def _load_initial_profile() -> Tuple[Optional[dict], str]:
+    try:
+        profile = hand_identity.load_profile()
+        try:
+            resolve_threshold_policy(
+                profile,
+                explicit_threshold=getattr(config, "PRIVATE_MATCH_THRESHOLD", None),
+            )
+        except ValueError as exc:
+            print("Warning: saved hand profile needs re-enrollment: {}".format(exc))
+            return None, "Saved profile is too variable - please re-enroll"
+        return profile, ""
+    except FileNotFoundError:
+        return None, "Enrollment required: no saved profile found"
+    except (OSError, ValueError) as exc:
+        print("Warning: saved hand profile could not be loaded: {}".format(exc))
+        return None, "Corrupted profile detected - re-enrollment required"
+
+
+def _reset_session_control(
+    gate: PrivateHandGate,
+    control: Optional[GestureController],
+    now: float,
+) -> None:
+    gate.reset()
+    if control is not None:
+        control.reset_for_suspension(now)
+
+
 def run_private_session() -> int:
-    """Enroll feature-only profile; mouse control stays disabled without review."""
+    """Run local Private-mode enrollment, hand matching, and gated mouse control."""
     import cv2
 
     camera = Camera(cv2_module=cv2)
     tracker = None
     try:
         tracker = HandTracker(cv2_module=cv2, max_num_hands=2)
-        try:
-            from .hand_identity import load_profile
-            profile = load_profile()
-        except (OSError, ValueError):
-            profile = None
+        profile, notice_text = _load_initial_profile()
 
         enrolling = profile is None
+        backup_profile: Optional[dict] = None
         collected = []
         enrolled_side: Optional[str] = None
         frame_index = 0
-        threshold = getattr(config, "PRIVATE_MATCH_THRESHOLD", None)
-        controls_enabled = bool(
-            config.PRIVATE_MODE_ENABLED
-            and isinstance(threshold, (int, float))
-            and math.isfinite(float(threshold))
-            and threshold >= 0
-        )
+        explicit_threshold = getattr(config, "PRIVATE_MATCH_THRESHOLD", None)
+        controls_enabled = bool(config.PRIVATE_MODE_ENABLED)
+        if not controls_enabled:
+            notice_text = "Private control disabled: real-user matching validation required"
+
         mouse = MouseExecutor() if controls_enabled else None
         control = (
             GestureController(
@@ -196,16 +564,22 @@ def run_private_session() -> int:
                 cv2_module=cv2,
                 screen_size=mouse.screen_size(),
             )
-            if controls_enabled
+            if controls_enabled and mouse is not None
+            else None
+        )
+        threshold_policy: Optional[ThresholdPolicy] = (
+            resolve_threshold_policy(profile, explicit_threshold=explicit_threshold)
+            if profile is not None
             else None
         )
         gate = PrivateHandGate()
+        debug_overlay = False
         was_controlled = False
         previous_frame_at: Optional[float] = None
         last_reopen_at: Optional[float] = None
         frame_gap_started_at: Optional[float] = None
         hand_loss_started_at: Optional[float] = None
-        locked = False
+        enrollment_success_until = 0.0
         cv2.namedWindow(WINDOW_NAME)
 
         while True:
@@ -219,12 +593,8 @@ def run_private_session() -> int:
                 gap_now = time.monotonic()
                 if frame_gap_started_at is None:
                     frame_gap_started_at = gap_now
-                gate.reset()
+                _reset_session_control(gate, control, gap_now)
                 was_controlled = False
-                if control is not None:
-                    control.reset_smoothing()
-                if gap_now - frame_gap_started_at >= config.PRIVATE_FRAME_GAP_LOCK_SECONDS:
-                    locked = True
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
                     return 0
@@ -241,153 +611,223 @@ def run_private_session() -> int:
 
             now = time.monotonic()
             if frame_gap_started_at is not None:
-                gap_duration = now - frame_gap_started_at
-                if gap_duration >= config.PRIVATE_FRAME_GAP_LOCK_SECONDS:
-                    locked = True
-                elif gap_duration > config.PRIVATE_MAX_FRAME_AGE_SECONDS:
-                    gate.reset()
+                if now - frame_gap_started_at > config.PRIVATE_MAX_FRAME_AGE_SECONDS:
+                    _reset_session_control(gate, control, now)
                     was_controlled = False
-                    if control is not None:
-                        control.reset_smoothing()
                 frame_gap_started_at = None
             if previous_frame_at is not None:
-                frame_age = now - previous_frame_at
-                if frame_age > config.PRIVATE_FRAME_GAP_LOCK_SECONDS:
-                    locked = True
-                elif frame_age > config.PRIVATE_MAX_FRAME_AGE_SECONDS:
-                    gate.reset()
+                if now - previous_frame_at > config.PRIVATE_MAX_FRAME_AGE_SECONDS:
+                    _reset_session_control(gate, control, now)
                     was_controlled = False
-                    if control is not None:
-                        control.reset_smoothing()
             frame_elapsed = 0.0 if previous_frame_at is None else now - previous_frame_at
             fps = 1.0 / frame_elapsed if frame_elapsed > 0 else 0.0
 
             preview, detections = tracker.process_detections_with_frame(frame)
             frame_index += 1
-            if locked:
-                state_text = "LOCKED: restart SecureSight to try again"
-            elif enrolling:
-                _draw_enrollment_guide(cv2, preview)
-                cv2.putText(
-                    preview,
-                    "Enrollment: {} / {} samples | Q cancel".format(
-                        len(collected), config.MIN_ENROLLMENT_SAMPLES
-                    ),
-                    (12, 455),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.5,
-                    (0, 255, 255),
-                    1,
-                )
-                if frame_index % 3 == 0 and len(detections) == 1:
-                    detection = detections[0]
-                    if (
-                        detection.handedness in ("Left", "Right")
-                        and detection.handedness_score >= config.HAND_SIDE_CONFIDENCE_MIN
-                    ):
-                        try:
-                            feature_vector = extract_features(detection.landmarks)
-                        except LandmarkError:
-                            feature_vector = None
-                        if feature_vector is not None:
+            step: Optional[GateStepResult] = None
+
+            if enrolling:
+                was_controlled = False
+                gate.reset()
+                if control is not None:
+                    control.reset_for_suspension(now)
+                feedback = notice_text or "Place one open hand inside the guide box"
+                accepted_now = False
+                if len(detections) == 0:
+                    feedback = notice_text or "No hand detected - place one open hand in box"
+                elif len(detections) > 1:
+                    feedback = "Multiple hands detected - show only one hand"
+                else:
+                    det = detections[0]
+                    valid, feedback, feature_vector = assess_enrollment_sample(
+                        det.landmarks,
+                        det.handedness,
+                        det.handedness_score,
+                        expected_side=enrolled_side,
+                        frame_shape=getattr(preview, "shape", None),
+                    )
+                    if valid and feature_vector is not None:
+                        notice_text = ""
+                        accepted_now = True
+                        if frame_index % config.ENROLLMENT_FRAME_STRIDE == 0:
                             if enrolled_side is None:
-                                enrolled_side = detection.handedness
-                            if detection.handedness == enrolled_side:
-                                collected.append(feature_vector)
+                                enrolled_side = det.handedness
+                            collected.append(feature_vector)
+                _draw_enrollment_guide(
+                    cv2,
+                    preview,
+                    feedback,
+                    len(collected),
+                    backup_profile is not None,
+                    accepted_now,
+                )
                 if len(collected) >= config.MIN_ENROLLMENT_SAMPLES:
-                    profile = create_profile_from_features(collected, enrolled_side)
-                    save_profile(profile)
-                    enrolling = False
-                    gate.reset()
-                    print("Saved hand feature profile. No images were retained.")
+                    consistent, reason = is_enrollment_consistent(collected, enrolled_side)
+                    if not consistent:
+                        collected = []
+                        enrolled_side = None
+                        notice_text = reason
+                    else:
+                        profile = create_profile_from_features(collected, enrolled_side)
+                        hand_identity.save_profile(profile)
+                        threshold_policy = resolve_threshold_policy(
+                            profile, explicit_threshold=explicit_threshold
+                        )
+                        backup_profile = None
+                        enrolling = False
+                        notice_text = ""
+                        hand_loss_started_at = None
+                        enrollment_success_until = now + 3.0
+                        _reset_session_control(gate, control, now)
+                        print(
+                            "Enrollment successful! Saved local hand feature profile (no images stored)."
+                        )
             else:
-                if profile is not None and controls_enabled:
-                    selected = gate.update(profile, detections, float(threshold))
-                    allowed = selected is not None
+                if profile is not None and controls_enabled and threshold_policy is not None:
+                    step = gate.evaluate(
+                        profile,
+                        detections,
+                        threshold_policy.accept_threshold,
+                        uncertain_margin=threshold_policy.uncertain_margin,
+                    )
+                    allowed = step.mouse_allowed
                     if allowed:
                         hand_loss_started_at = None
                     elif hand_loss_started_at is None:
                         hand_loss_started_at = now
-                    elif now - hand_loss_started_at >= config.PRIVATE_HAND_LOSS_LOCK_SECONDS:
-                        locked = True
+
                     if control is not None:
                         if was_controlled and not allowed:
-                            control.reset_smoothing()
+                            control.reset_for_suspension(now)
+                        elif not allowed and (
+                            now - hand_loss_started_at >= config.PRIVATE_HAND_LOSS_LOCK_SECONDS
+                        ):
+                            control.reset_for_suspension(now)
+                        if allowed and not was_controlled and step.selected is not None:
+                            control.sync_pinch_on_resume(step.selected.landmarks)
+
                         _, fist_exit = control.process_hand(
                             preview,
-                            selected.landmarks if selected is not None else None,
+                            step.selected.landmarks if allowed and step.selected is not None else None,
                             now,
                         )
                         if fist_exit:
                             return 0
-                        control.draw_debug_overlay(
-                            preview,
-                            fps,
-                            (time.perf_counter() - frame_started_at) * 1000.0,
-                        )
                     was_controlled = allowed
-                    state_text = (
-                        "Private hand matched" if allowed
-                        else "LOCKED: hand unavailable" if locked
-                        else "Control suspended: matching uncertain"
+                    state_text, state_color = _format_tracking_status(
+                        step, threshold_policy, now, enrollment_success_until
+                    )
+                    banner_text = (
+                        "Filter: Calibrated (FAR {:.1%} FRR {:.1%}) - not biometric auth".format(
+                            threshold_policy.validation_far or 0.0,
+                            threshold_policy.validation_frr or 0.0,
+                        )
+                        if threshold_policy.validated
+                        else "Filter: Provisional (unvalidated - not biometric auth)"
+                    )
+                    cv2.putText(
+                        preview,
+                        banner_text,
+                        (12, 48),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.45,
+                        (0, 255, 255),
+                        1,
                     )
                 else:
-                    state_text = (
-                        "Private control disabled: real-user matching validation required"
-                    )
-                    if profile is None:
-                        state_text = "No profile. Press E to enroll."
+                    if not controls_enabled:
+                        state_text = "Private control disabled: real-user matching validation required"
+                        state_color = (0, 0, 255)
+                    else:
+                        state_text = "Enrollment required: press E to enroll"
+                        state_color = (0, 215, 255)
+
                 cv2.putText(
                     preview,
                     state_text,
-                    (12, 455),
+                    (12, 456),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.48,
-                    (0, 0, 255) if not controls_enabled else (0, 255, 0),
+                    state_color,
                     1,
                 )
-                if profile is not None:
-                    cv2.putText(
-                        preview,
-                        "Profile local | E re-enroll | D delete | X debug | Q exit",
-                        (12, 432),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.45,
-                        (255, 255, 255),
-                        1,
-                    )
+                hint_text = (
+                    "Profile local | E re-enroll | D delete | X debug | Q exit"
+                    if profile is not None
+                    else "No profile | E enroll | X debug | Q exit"
+                )
+                cv2.putText(
+                    preview,
+                    hint_text,
+                    (12, 434),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45,
+                    (255, 255, 255),
+                    1,
+                )
+
+            if debug_overlay:
+                frame_ms = (time.perf_counter() - frame_started_at) * 1000.0
+                _draw_private_debug_overlay(
+                    cv2,
+                    preview,
+                    step,
+                    threshold_policy,
+                    enrolling,
+                    len(detections),
+                    fps,
+                    frame_ms,
+                    control,
+                )
 
             previous_frame_at = now
             _draw_status(cv2, preview, "Private", fps)
             cv2.imshow(WINDOW_NAME, preview)
             key = cv2.waitKey(1) & 0xFF
+            if ord("A") <= key <= ord("Z"):
+                key += ord("a") - ord("A")
             if key in (ord("q"), 27):
                 return 0
-            if key == ord("e") and profile is not None:
+            if key == ord("e"):
+                if not enrolling and profile is not None:
+                    backup_profile = profile
                 enrolling = True
                 collected = []
                 enrolled_side = None
                 frame_index = 0
+                notice_text = ""
+                hand_loss_started_at = None
                 was_controlled = False
-                gate.reset()
-                if control is not None:
-                    control.reset_smoothing()
-                    control.click_edges.reset()
-                    control.fist_timer = FistHoldTimer()
+                _reset_session_control(gate, control, now)
+            elif key == ord("c") and enrolling and backup_profile is not None:
+                profile = backup_profile
+                backup_profile = None
+                enrolling = False
+                collected = []
+                enrolled_side = None
+                notice_text = ""
+                hand_loss_started_at = None
+                threshold_policy = resolve_threshold_policy(
+                    profile, explicit_threshold=explicit_threshold
+                )
+                _reset_session_control(gate, control, now)
             elif key == ord("d") and profile is not None:
-                from .hand_identity import delete_profile
-                delete_profile()
+                hand_identity.delete_profile()
                 profile = None
+                backup_profile = None
+                threshold_policy = None
                 enrolling = True
                 collected = []
                 enrolled_side = None
-                gate.reset()
+                frame_index = 0
+                notice_text = "Profile deleted - enrollment required"
+                hand_loss_started_at = None
+                was_controlled = False
+                _reset_session_control(gate, control, now)
+            elif key == ord("x"):
+                debug_overlay = not debug_overlay
                 if control is not None:
-                    control.reset_smoothing()
-                    control.click_edges.reset()
-                    control.fist_timer = FistHoldTimer()
-            elif key == ord("x") and control is not None:
-                control.debug_overlay = not control.debug_overlay
+                    control.debug_overlay = debug_overlay
 
     except MouseExecutionError as exc:
         print("Private mouse execution error: {}".format(exc))

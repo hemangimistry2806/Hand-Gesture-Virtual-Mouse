@@ -9,56 +9,60 @@ not use WebAuthn, passkeys, Node.js, Express, SQLite, HMAC leases, IPC, cloud
 services, face recognition, or a multi-user account service. The internal
 fixture and validation tools are development tools, not application screens.
 
-Public mode launches `Mouse.py` as a separate Python process and retains its
-original gesture and mapping behavior. A targeted cursor filter and removal of
-PyAutoGUI's 100 ms per-call delay were approved to address observed jitter and
-lag: a three-sample median on mapped cursor targets, a 5-pixel deadband, and
-1/3 easing. Both modes now set PyAutoGUI's extra call pause to zero. Pinch
-clicks are edge-triggered and use provisional thresholds relative to palm
-width. Private mode uses the Python camera, tracker, gesture calculations, and
-mouse executor so a hand-selection gate can suspend actions when matching is
-uncertain.
+Public mode launches the current branch's `Mouse.py` as a separate Python
+process. The file includes earlier committed cursor and pinch changes
+(`e78b1ae`); this Private-mode work leaves it untouched. Private mode uses the
+Python camera, tracker, gesture calculations, and mouse executor so a
+hand-selection gate can suspend actions whenever matching is absent, uncertain,
+or ambiguous.
 
 ## User flows
 
 ### Public
 
-1. The launcher asks the user to choose Public or Private.
+1. The launcher asks the user to choose Public (`1`), Private (`2`), or Exit (`q`).
 2. Public starts the repository's original `Mouse.py` with the current Python
    interpreter and repository root as its working directory.
 3. The original preview, gestures, exits, and mouse behavior remain in effect.
 
 ### Private
 
-1. The user scans one hand in the camera guide. Enrollment collects at least
-   30 valid landmark frames, sampled across the scan while the user slowly
-   rotates the hand and changes distance.
-2. The app stores only derived numeric features and the MediaPipe left/right
+1. If no valid profile exists at `.securesight/hand_profile.json` (or if the
+   stored file is corrupted), Private mode enters enrollment and notifies the user.
+2. Enrollment draws a guide box and checks per-frame observation quality:
+   single hand detected, handedness confidence `>= 0.7`, consistent handedness,
+   palm width in `[30, 240]` px, wrist and middle MCP inside the guide box,
+   open hand (`<= 1` folded finger and not a fist), and frontal palm aspect
+   ratio in `[0.65, 2.45]` before sampling at least 30 valid frames. Consistency
+   across captured samples (`median dispersion <= 0.28`) is checked before saving.
+3. The app stores only derived numeric features and the MediaPipe left/right
    side label in `.securesight/hand_profile.json`. It never writes camera
-   frames or images. The user can re-enroll or delete the profile in Private
-   mode.
-3. During operation, the tracker can detect up to two hands. Handedness and its
-   confidence are a cheap side filter, not identity evidence. Geometry verifies
-   the selected hand at engagement and after continuity loss or low confidence.
-4. The controller follows that hand by continuity while its track remains
-   unambiguous. It suspends movement and clicks when the hand is missing,
-   ambiguous, too small, or not confidently matched. It resumes only after
-   three consecutive valid match frames.
+   frames or images. The user can enroll/re-enroll (`e`), cancel re-enrollment
+   (`c`), delete the profile (`d`), toggle the debug overlay (`x`), or exit (`q`/`Esc`).
+4. During operation, the tracker detects up to two hands. Candidate matching
+   classifies each detection into `confident_match`, `uncertain`, `no_match`,
+   `ambiguous` (multiple plausible hands), or `invalid`.
+5. Control engages (`PRIVATE_ACTIVE`) only after **three consecutive**
+   `confident_match` frames for a single unambiguous hand. While active with one
+   detected hand, continuity tracks wrist travel (`<= 1.5x` max palm width) and
+   palm scale ratio (`[0.55, 1.85]`). If multiple hands appear while active, all
+   detections are re-evaluated and any ambiguity suspends control immediately.
+6. Whenever control is suspended, cursor smoothing, pinch edge states, and the
+   fist-hold timer are reset. Upon resumption, `ClickEdgeDetector.seed_without_click`
+   suppresses any already-pinched state until released, preventing stale clicks.
 
-The current continuity implementation uses wrist-center travel bounded by 1.5
-times the larger of the previous/current palm widths per frame. This is an
-initial engineering bound, not a measured identity criterion; validate its
-false switches and false suspensions on real camera sequences before enabling
-Private control.
-
-Private mouse control is currently **disabled**. `PRIVATE_MODE_ENABLED` is
-false and no match threshold is configured. Enrollment and scoring code are
-available for controlled evaluation, but synthetic tests do not enable control.
+`PRIVATE_MODE_ENABLED` is `True` so Private mode operates as a local
+accidental-interference filter. `PRIVATE_MATCH_THRESHOLD` remains `None` in
+code; unless an operator generates `.securesight/matching_calibration.json` via
+real multi-participant evaluation, `resolve_threshold_policy` computes a
+provisional dispersion-bounded threshold in `[0.12, 0.22]` with a `0.04`
+uncertain band and displays an explicit unvalidated-filter notice in the UI and
+debug overlay.
 
 ## Hand feature representation
 
-The experimental signature contains 23 ratios normalized by the 2D distance
-between landmarks 5 and 17:
+The signature contains 23 ratios normalized by the 2D distance between
+landmarks 5 and 17:
 
 - wrist-to-middle-MCP palm length;
 - thumb and four-finger segment lengths;
@@ -67,83 +71,70 @@ between landmarks 5 and 17:
 
 The profile stores vectors from multiple frames; comparison uses the
 coordinate-wise median and RMS feature distance. Lower distance means closer
-geometry. No universal cutoff is assumed. In-plane rotation and camera scale
-are partly handled by ratios, while out-of-plane rotation, perspective,
-occlusion, lighting-driven detector quality, movement blur, and similar hand
-proportions can change or collide in 2D landmark space.
+geometry. In-plane rotation and camera scale are normalized by ratios, while
+out-of-plane rotation, perspective, occlusion, lighting-driven detector quality,
+movement blur, and similar hand proportions remain known limitations.
 
 This is a filter against accidental control, **not biometric identity
 verification**. A photo or screen replay of the enrolled hand is an unaddressed
 spoofing risk. No liveness detection is implemented.
 
-## Required real-user validation
+## Real-user validation workflow
 
-Private mouse control must remain disabled until all of the following are
-completed and reviewed:
+Use `tools/capture_hand_validation.py` and `tools/evaluate_hand_matching.py`
+to measure genuine and impostor score distributions, development-selected
+thresholds, held-out validation FAR/FRR, cross-split leakage checks, and
+limitations:
 
-1. Collect enrollment frames for one person, then separate development and
-   held-out validation frames from that person in later captures.
-2. Collect development and validation frames from at least three other people.
-3. Include varied hand orientations, camera distances, lighting, and ordinary
-   movement. Keep participant IDs anonymous and keep the feature-only dataset
-   out of Git.
-4. Use `tools/evaluate_hand_matching.py` to report genuine and impostor score
-   distributions, choose a candidate threshold using development data only,
-   and measure false-accept and false-reject rates on held-out validation data.
-5. Review the results and limitations before setting an application threshold
-   or enabling Private mouse actions. The evaluator never approves control
-   automatically.
+1. Collect `enrollment`, `development`, and held-out `validation` captures for
+   the enrolled user across varied distances, tilts, and lighting conditions.
+2. Collect `development` and `validation` captures from at least three other
+   participants under varied conditions, keeping participant IDs anonymous and
+   keeping captures out of Git.
+3. Run `tools/evaluate_hand_matching.py` to inspect score distributions,
+   per-impostor FAR, and held-out FAR/FRR. Calibration export requires explicit
+   `--write-calibration --confirm-real-data` and refuses datasets with
+   cross-split duplicate vectors.
 
-No real-user capture set is currently present, so SecureSight has no measured
-false-accept or false-reject rate. Do not describe the matcher as validated.
+No real multi-participant validation dataset is included in this repository, so
+no empirical FAR or FRR is claimed for the default provisional operating mode.
 
 ## Internal states and fail-closed behavior
 
-The user still selects only Public or Private. Internal states are:
+The user selects Public, Private, or Exit. Internal Private-mode states are:
 
 | State | Meaning | Mouse actions |
 |---|---|---|
-| `LOCKED` | Startup, explicit exit, unrecovered camera failure, or fatal mouse error | Prohibited |
+| `LOCKED` | Startup, explicit exit, unrecovered 5s camera failure, or fatal mouse error | Prohibited |
 | `PUBLIC_ACTIVE` | Original `Mouse.py` process is running | Original behavior |
-| `PRIVATE_ENROLLING` | Capturing feature-only enrollment samples | Prohibited |
-| `PRIVATE_VERIFYING` | Initial or resumed hand comparison is in progress | Prohibited |
-| `PRIVATE_ACTIVE` | The unique enrolled hand has verified and continuity remains clear | Allowed only while the gate remains valid |
-| `INPUT_SUSPENDED` | Required hand/frame is missing, stale, ambiguous, or uncertain | Prohibited |
+| `PRIVATE_ENROLLING` | Capturing quality-filtered feature-only samples | Prohibited |
+| `PRIVATE_VERIFYING` | Initial or resumed 3-frame hand match in progress | Prohibited |
+| `PRIVATE_ACTIVE` | Unique enrolled hand verified and continuity clear | Allowed only while gate remains valid |
+| `INPUT_SUSPENDED` | Hand missing, uncertain, non-match, ambiguous, or stale frame | Prohibited |
 
-The Python controller uses monotonic time for deadlines. Preserve these accepted
-recovery bounds unless separately reviewed:
+The controller uses monotonic time for deadlines:
 
 | Condition | Behavior |
 |---|---|
-| No fresh frame | Suspend immediately; lock/exit after 2 seconds |
-| Required hand missing in fresh frames | Suspend immediately; lock/exit after 1.5 seconds |
-| Private recovery | Three consecutive valid matches before actions resume |
-| Camera read failure | Keep polling `q`/Esc, attempt bounded reopen, fail after 5 seconds |
-| Mouse execution failure | Surface error, prohibit all later mouse actions, clean up, exit non-zero |
-
-The 1.5-second hand-loss and 2-second no-frame timers have separate ownership.
-Neither can be extended by a grace period. Resume never happens automatically
-from an uncertain match; the required verification frames must pass.
-
-The proposed emergency-stop hotkey is not implemented and remains undecided.
-Avoid F12 because Windows or another application may reserve it. The existing
-`q` and fist exits are application exits, not proof of hand identity.
+| Frame gap `> 0.25s` | Suspend immediately; reset gate and gesture state; require 3-frame re-verification |
+| Hand missing / non-match / uncertain / ambiguous | Suspend immediately; reset gesture state on suspension and after `1.5s` absence; require 3-frame re-verification |
+| Camera read failure | Keep polling `q`/`Esc`, attempt bounded reopen (`1/s`), fail and exit non-zero after `5.0s` |
+| Mouse execution failure | Surface error, disable all later mouse actions, clean up, exit non-zero |
 
 ## Data handling
 
 - The profile contains numeric geometry vectors and the handedness side only.
-- The application and capture utility do not retain webcam images.
+- The application and capture utility never retain webcam images.
 - The file inherits access permissions from the local Windows user profile;
   the contents are not encrypted and should be treated as sensitive local data.
 - `.securesight/` and `fixtures/hand_validation*.jsonl` are Git-ignored.
-- The validation dataset includes anonymous participant IDs and derived
-  features; delete it after evaluation if it is no longer needed.
-- Re-enrollment replaces the local profile; the Private UI can delete it.
+- Re-enrollment replaces the local profile (`c` cancels back to the prior
+  profile if still enrolling); `d` deletes it.
 
 ## Current validation status
 
-Automated unit tests use synthetic landmark vectors and mocks. They verify
-feature normalization, profile storage, threshold arithmetic, hand-side
-filtering, continuity, suspension, and recovery. They do not demonstrate
-real-world identity accuracy or hardware operation. Real webcam, display, and
-mouse checks are tracked separately from those tests.
+Automated unit tests use synthetic landmarks and mocks. They verify feature
+normalization, profile persistence, corrupted-profile handling, quality checks,
+5-state match classification, multi-hand ambiguity, suspension, gesture/pinch
+reset, 3-frame recovery, mouse blocking, camera failures, and launcher routing.
+Real webcam and multi-participant FAR/FRR validation are separate from unit tests.

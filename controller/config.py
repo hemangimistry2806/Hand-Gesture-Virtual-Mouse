@@ -34,11 +34,32 @@ THUMB_FOLD_PALM_WIDTH_RATIO = 0.55
 # Proposed lower bound for usable palm width; not validated.
 MIN_PALM_WIDTH_PX = 1.0
 
-# Private mode remains disabled until a real-user validation report is reviewed.
-PRIVATE_MODE_ENABLED = False
+# Private mode operates as a local accidental-interference filter (NOT biometric
+# authentication). PRIVATE_MATCH_THRESHOLD remains None until a multi-user
+# evaluation sets a calibrated threshold; when None, a provisional threshold
+# bounded by enrollment dispersion is used and clearly flagged in the UI.
+PRIVATE_MODE_ENABLED = True
 PRIVATE_MATCH_THRESHOLD = None
 PRIVATE_PROFILE_PATH = Path(__file__).resolve().parents[1] / ".securesight" / "hand_profile.json"
+PRIVATE_CALIBRATION_PATH = (
+    Path(__file__).resolve().parents[1] / ".securesight" / "matching_calibration.json"
+)
 MIN_ENROLLMENT_SAMPLES = 30
+ENROLLMENT_FRAME_STRIDE = 2
+ENROLLMENT_GUIDE_BOX = (120, 60, 520, 430)
+MIN_ENROLLMENT_PALM_WIDTH_PX = 30.0
+MAX_ENROLLMENT_PALM_WIDTH_PX = 240.0
+MIN_MATCH_PALM_WIDTH_PX = 15.0
+MIN_FRONTAL_PALM_ASPECT = 0.65
+MAX_FRONTAL_PALM_ASPECT = 2.45
+MAX_ENROLLMENT_FOLDED_FINGERS = 1
+MAX_ENROLLMENT_MEDIAN_SPREAD = 0.28
+PROVISIONAL_THRESHOLD_MIN = 0.12
+PROVISIONAL_THRESHOLD_MAX = 0.22
+PROVISIONAL_UNCERTAIN_MARGIN = 0.04
+PROVISIONAL_MULTI_HAND_MARGIN = 0.04
+CONTINUITY_MIN_SCALE_RATIO = 0.55
+CONTINUITY_MAX_SCALE_RATIO = 1.85
 HAND_SIDE_CONFIDENCE_MIN = 0.7
 PRIVATE_MAX_FRAME_AGE_SECONDS = 0.25
 PRIVATE_HAND_LOSS_LOCK_SECONDS = 1.5

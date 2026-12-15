@@ -54,7 +54,8 @@ The separate Private controller uses the pure `gesture_engine.py` calculations:
 - B7 emits one click per pinch edge in both modes, with independent left/right
   state and left priority. The activation/release ratios are provisional.
 - B9 seeds smoothing from the first valid mapped position. Private suspension
-  resets smoothing before verified resumption.
+  resets smoothing, click-edge state, and fist timing, and synchronizes pinch
+  state upon verified resumption to prevent stale clicks.
 
 The controller keeps `CLICK_RELEASE_THRESHOLD = 50` as the fallback for calls
 without palm width. Normal gesture control uses provisional activation and

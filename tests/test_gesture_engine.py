@@ -345,6 +345,14 @@ def test_b7_reset_rearms_and_clears_both_pinch_states():
     assert detector.update(100, 25) == (False, True)
 
 
+def test_b7_seed_without_click_blocks_stale_pinch_until_released():
+    detector = ClickEdgeDetector()
+    detector.seed_without_click(25, 100)
+    assert detector.update(25, 100) == (False, False)
+    assert detector.update(60, 100) == (False, False)
+    assert detector.update(25, 100) == (True, False)
+
+
 def test_import_boundary_blocks_optional_hardware_packages():
     import subprocess
     import sys

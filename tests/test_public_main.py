@@ -207,3 +207,35 @@ def test_mouse_executor_disables_further_calls_after_execution_error():
     with pytest.raises(MouseExecutionError):
         executor.click("left")
     assert backend.calls == [("move", 1, 2)]
+
+
+def test_mode_prompt_accepts_exit_and_public_private_names():
+    assert choose_mode(lambda prompt: "exit", lambda message: None) == "quit"
+    assert choose_mode(lambda prompt: "PUBLIC", lambda message: None) == "public"
+    assert choose_mode(lambda prompt: "PRIVATE", lambda message: None) == "private"
+
+
+def test_shared_controller_reset_and_sync_pinch_on_resume_prevent_stale_clicks():
+    cv2, mouse = FakeCV2(), FakeMouse()
+    controller = GestureController(None, mouse, cv2, (1920, 1080))
+    controller.fist_timer.update(True, True, 1.0)
+    controller.smoothing.update(500.0, 400.0)
+    controller.reset_for_suspension(2.0)
+    assert controller.fist_timer.started_at is None
+    assert controller.smoothing.previous is None
+
+    # hand() has thumb-index distance well under pinch activation threshold
+    controller.sync_pinch_on_resume(hand())
+    controller.process_hand(object(), hand(), 3.0)
+    assert ("click", "left") not in mouse.actions
+
+
+def test_shared_controller_supports_right_click_when_middle_pinched():
+    cv2, mouse = FakeCV2(), FakeMouse()
+    right_pinch = hand()
+    # Move index tip (8) far from thumb (4), and move middle tip (12) onto thumb (4)
+    right_pinch[8] = [8, right_pinch[4][1] + 90, right_pinch[4][2] + 90]
+    right_pinch[12] = [12, right_pinch[4][1] + 2, right_pinch[4][2] + 2]
+    controller = GestureController(None, mouse, cv2, (1920, 1080))
+    controller.process_hand(object(), right_pinch, 1.0)
+    assert ("click", "right") in mouse.actions
